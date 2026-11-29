@@ -1,0 +1,6 @@
+{
+  "name": "mesh chat",
+  "description": "Radio walkie-talkie táctico en red mesh fuera de la nube con 16 bandas cifradas, alertas tipo Amber, fotos autodestructivas y distribución Bluetooth por esporas.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

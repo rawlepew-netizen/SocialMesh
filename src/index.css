@@ -1,0 +1,64 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Oswald", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: #0c0e0d;
+    color: #f2f4f2;
+    overscroll-behavior-y: contain;
+  }
+
+  /* Anti-capture & anti-selection hardening on sensitive radio workspace */
+  .shield-protected {
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  .shield-protected img {
+    pointer-events: none;
+    -webkit-user-drag: none;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Block printing / print-to-PDF capture */
+@media print {
+  body * {
+    display: none !important;
+  }
+  body::after {
+    content: "Captura bloqueada — mesh chat · bygrind";
+    display: block;
+    font-family: sans-serif;
+    padding: 3rem;
+    text-align: center;
+  }
+}
+
+/* Custom subtle tactical scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 158, 151, 0.22);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 158, 151, 0.4);
+}

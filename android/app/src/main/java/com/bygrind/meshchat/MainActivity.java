@@ -1,0 +1,115 @@
+package com.bygrind.meshchat;
+
+import android.Manifest;
+import android.annotation.SuppressLint;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.PowerManager;
+import android.provider.Settings;
+import android.view.WindowManager;
+
+import androidx.annotation.NonNull;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
+
+import com.getcapacitor.BridgeActivity;
+
+import java.util.ArrayList;
+import java.util.List;
+
+public class MainActivity extends BridgeActivity {
+    private static final int PERMISSIONS_REQUEST_CODE = 4401;
+    private static final String PREFS_NAME = "mesh_chat_native_prefs";
+    private static final String KEY_ASKED_BATTERY_OPT = "asked_battery_opt";
+
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        // Permanent Anti-Capture Shield: block screenshots & screen recordings natively
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        registerPlugin(MeshBridgePlugin.class);
+        super.onCreate(savedInstanceState);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        requestMeshPermissions();
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(
+        int requestCode,
+        @NonNull String[] permissions,
+        @NonNull int[] grantResults
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == PERMISSIONS_REQUEST_CODE) {
+            MeshForegroundService.restartDiscoveryIfNeeded();
+            requestBatteryOptimizationExemptionIfNeeded();
+        }
+    }
+
+    private void requestMeshPermissions() {
+        List<String> needed = new ArrayList<>();
+        addIfMissing(needed, Manifest.permission.RECORD_AUDIO);
+        addIfMissing(needed, Manifest.permission.CAMERA);
+        addIfMissing(needed, Manifest.permission.ACCESS_COARSE_LOCATION);
+        addIfMissing(needed, Manifest.permission.ACCESS_FINE_LOCATION);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            addIfMissing(needed, Manifest.permission.BLUETOOTH_SCAN);
+            addIfMissing(needed, Manifest.permission.BLUETOOTH_ADVERTISE);
+            addIfMissing(needed, Manifest.permission.BLUETOOTH_CONNECT);
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            addIfMissing(needed, Manifest.permission.POST_NOTIFICATIONS);
+            addIfMissing(needed, Manifest.permission.NEARBY_WIFI_DEVICES);
+        }
+
+        if (!needed.isEmpty()) {
+            ActivityCompat.requestPermissions(
+                this,
+                needed.toArray(new String[0]),
+                PERMISSIONS_REQUEST_CODE
+            );
+        } else {
+            MeshForegroundService.restartDiscoveryIfNeeded();
+            requestBatteryOptimizationExemptionIfNeeded();
+        }
+    }
+
+    @SuppressLint("BatteryLife")
+    private void requestBatteryOptimizationExemptionIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        if (pm == null || pm.isIgnoringBatteryOptimizations(getPackageName())) {
+            return;
+        }
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        if (prefs.getBoolean(KEY_ASKED_BATTERY_OPT, false)) {
+            return;
+        }
+        prefs.edit().putBoolean(KEY_ASKED_BATTERY_OPT, true).apply();
+
+        try {
+            Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            intent.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(intent);
+        } catch (Exception ignored) {
+            // Some custom OEM ROMs block direct battery exemption intents
+        }
+    }
+
+    private void addIfMissing(List<String> list, String permission) {
+        if (ContextCompat.checkSelfPermission(this, permission) != PackageManager.PERMISSION_GRANTED) {
+            list.add(permission);
+        }
+    }
+}

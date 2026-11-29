@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="96" fill="#0C0E0D"/>
+  <rect x="24" y="24" width="464" height="464" rx="76" stroke="#262D28" stroke-width="6"/>
+  <!-- Outer mesh rings -->
+  <circle cx="256" cy="256" r="158" stroke="#10B981" stroke-width="10" stroke-dasharray="28 18" opacity="0.45"/>
+  <circle cx="256" cy="256" r="110" stroke="#F59E0B" stroke-width="10" opacity="0.85"/>
+  <!-- Center node & antenna mast -->
+  <path d="M256 122V256" stroke="#F2F4F2" stroke-width="18" stroke-linecap="round"/>
+  <circle cx="256" cy="256" r="34" fill="#F59E0B"/>
+  <circle cx="256" cy="116" r="16" fill="#10B981"/>
+  <!-- Mesh spore satellite nodes -->
+  <circle cx="136" cy="186" r="18" fill="#10B981"/>
+  <circle cx="376" cy="186" r="18" fill="#10B981"/>
+  <circle cx="152" cy="356" r="18" fill="#F2F4F2"/>
+  <circle cx="360" cy="356" r="18" fill="#F2F4F2"/>
+  <path d="M150 194L228 240M362 194L284 240M166 342L232 278M346 342L280 278" stroke="#949E97" stroke-width="8" stroke-linecap="round" opacity="0.7"/>
+</svg>
