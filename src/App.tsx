@@ -16,6 +16,7 @@ import {BANDS, getBandSpec, type BandId, type PrivateBandConfig} from './lib/ban
 import {getBandCipherCode} from './lib/crypto';
 import {useMeshNetwork} from './hooks/useMeshNetwork';
 import {useOnlineStatus} from './hooks/usePWAInstall';
+import {isNativeAndroidApp} from './lib/nativeMeshBridge';
 import {PWAInstallButton} from './components/PWAInstallButton';
 import {BandSelector} from './components/BandSelector';
 import {EphemeralFeed} from './components/EphemeralFeed';
@@ -46,6 +47,7 @@ export default function App() {
 
   const suppressShieldRef = useRef(false);
   const isBrowserOnline = useOnlineStatus();
+  const isNativeAndroid = isNativeAndroidApp();
 
   const {
     deviceId,
@@ -291,7 +293,7 @@ export default function App() {
 
       {/* Main Responsive Tactical Workspace */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6">
-        {!isBrowserOnline && (
+        {!isBrowserOnline && !isNativeAndroid && (
           <div className="mb-4 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-300 flex items-center justify-between gap-2">
             <span>
               Sin conexión a internet — Canal local entre pestañas y caché PWA activos.
