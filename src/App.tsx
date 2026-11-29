@@ -1,6 +1,5 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
-  AlertTriangle,
   EyeOff,
   Lock,
   LogOut,
@@ -20,6 +19,7 @@ import {isNativeAndroidApp} from './lib/nativeMeshBridge';
 import {PWAInstallButton} from './components/PWAInstallButton';
 import {BandSelector} from './components/BandSelector';
 import {EphemeralFeed} from './components/EphemeralFeed';
+import {EphemeralPushOverlay} from './components/EphemeralPushOverlay';
 import {WalkieTalkieDeck} from './components/WalkieTalkieDeck';
 import {AmberComposerModal} from './components/AmberComposerModal';
 import {SporeBluetoothPanel} from './components/SporeBluetoothPanel';
@@ -63,8 +63,8 @@ export default function App() {
     setIsVibrationOnly,
     connectionState,
     decodedMessages,
-    activeAmberBanner,
-    dismissAmberBanner,
+    activePush,
+    dismissActivePush,
     playingPacketId,
     audioAutoplayBlocked,
     unlockSpeaker,
@@ -72,7 +72,6 @@ export default function App() {
     clearRenameFeedback,
     renameCallsign,
     sendPacket,
-    replayVoiceMessage,
     wipeLocalEphemeralFeed,
   } = useMeshNetwork(getInitialBandFromUrl());
 
@@ -411,39 +410,13 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Pinned High-Priority Amber Alert Banner */}
-              {activeAmberBanner && activeAmberBanner.packet.bandId === bandId && (
-                <div className="px-4 py-3 bg-amber-500 text-[#0C0E0D] flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-2.5 min-w-0">
-                    <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" />
-                    <div className="min-w-0">
-                      <div className="font-display text-xs font-bold tracking-wider uppercase">
-                        Alerta Amber · {activeAmberBanner.packet.senderCallsign}
-                      </div>
-                      <p className="text-sm font-semibold leading-snug break-words">
-                        {activeAmberBanner.text}
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={dismissAmberBanner}
-                    className="min-h-[34px] px-2.5 rounded-lg bg-[#0C0E0D]/15 text-[#0C0E0D] text-xs font-bold shrink-0 hover:bg-[#0C0E0D]/25"
-                  >
-                    Ocultar
-                  </button>
-                </div>
-              )}
-
               {/* Live Ephemeral Group Mesh Feed */}
               <EphemeralFeed
                 band={activeBand}
                 messages={decodedMessages}
                 selfDeviceId={deviceId}
-                selfCallsign={callsign}
                 playingPacketId={playingPacketId}
                 isVibrationOnly={isVibrationOnly}
-                onReplayVoice={(msg) => void replayVoiceMessage(msg)}
               />
 
               {/* Zello-Style Big PTT Transceiver Deck */}
@@ -522,6 +495,12 @@ export default function App() {
         onClose={() => setPrivateModalOpen(false)}
         onRegisterPrivateBand={registerPrivateBand}
         onSuppressFocusShield={setSuppressFocusShield}
+      />
+
+      <EphemeralPushOverlay
+        push={activePush}
+        selfCallsign={callsign}
+        onDismiss={dismissActivePush}
       />
     </div>
   );

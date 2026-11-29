@@ -19,7 +19,6 @@ import {
 import {
   enqueueBase64Audio,
   playAmberBuzzTone,
-  playBase64Audio,
   speakTextTTS,
   stopActiveAudioPlayback,
   triggerVibrationOnlyPulse,
@@ -101,7 +100,7 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
   const [connectionState, setConnectionState] = useState<'connected' | 'connecting' | 'offline'>('connecting');
   const [rawPackets, setRawPackets] = useState<MeshPacket[]>([]);
   const [decodedMessages, setDecodedMessages] = useState<DecodedMessage[]>([]);
-  const [activeAmberBanner, setActiveAmberBanner] = useState<DecodedMessage | null>(null);
+  const [activePush, setActivePush] = useState<DecodedMessage | null>(null);
   const [playingPacketId, setPlayingPacketId] = useState<string | null>(null);
   const [audioAutoplayBlocked, setAudioAutoplayBlocked] = useState(false);
   const [renameFeedback, setRenameFeedback] = useState<{ok: boolean; message: string} | null>(null);
@@ -109,6 +108,8 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
   const wsRef = useRef<WebSocket | null>(null);
   const bcRef = useRef<BroadcastChannel | null>(null);
   const playedIdsRef = useRef<Set<string>>(new Set());
+  const consumedPushIdsRef = useRef<Set<string>>(new Set());
+  const pushQueueRef = useRef<DecodedMessage[]>([]);
   const wakeLockRef = useRef<{release: () => Promise<void>} | null>(null);
 
   const isVibrationOnlyRef = useRef(isVibrationOnly);
@@ -192,6 +193,39 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
     []
   );
 
+  const wipePacketById = useCallback((packetId: string) => {
+    setRawPackets((prev) => prev.filter((p) => p.id !== packetId));
+  }, []);
+
+  const enqueuePushOverlay = useCallback((msg: DecodedMessage) => {
+    const id = msg.packet.id;
+    if (consumedPushIdsRef.current.has(id)) return;
+    setActivePush((current) => {
+      if (!current) {
+        return msg;
+      }
+      if (current.packet.id !== id && !pushQueueRef.current.some((q) => q.packet.id === id)) {
+        pushQueueRef.current.push(msg);
+      }
+      return current;
+    });
+  }, []);
+
+  const dismissActivePush = useCallback(
+    (packetId: string) => {
+      consumedPushIdsRef.current.add(packetId);
+      pushQueueRef.current = pushQueueRef.current.filter((q) => q.packet.id !== packetId);
+      wipePacketById(packetId);
+      setActivePush((current) => {
+        if (current && current.packet.id !== packetId) {
+          return current;
+        }
+        return pushQueueRef.current.shift() ?? null;
+      });
+    },
+    [wipePacketById]
+  );
+
   const leaveAndForgetPrivateBand = useCallback((privBandId: PrivateBandId) => {
     setPrivateBands((prev) => {
       const next = prev.filter((p) => p.bandId !== privBandId);
@@ -200,8 +234,9 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
       return next;
     });
     setRawPackets((prev) => prev.filter((p) => p.bandId !== privBandId));
-    setActiveAmberBanner((prev) =>
-      prev && prev.packet.bandId === privBandId ? null : prev
+    pushQueueRef.current = pushQueueRef.current.filter((q) => q.packet.bandId !== privBandId);
+    setActivePush((prev) =>
+      prev && prev.packet.bandId === privBandId ? pushQueueRef.current.shift() ?? null : prev
     );
     setBandId((cur) => (cur === privBandId ? 'public' : cur));
   }, []);
@@ -259,110 +294,110 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
         const filtered = prev.filter((p) => p.expiresAt > now);
         return filtered.length === prev.length ? prev : filtered;
       });
-      setActiveAmberBanner((prev) => (prev && prev.packet.expiresAt <= now ? null : prev));
     }, 1000);
     return () => clearInterval(timer);
   }, []);
 
-  const handleIncomingPacket = useCallback(async (packet: MeshPacket, fromNativeP2P = false) => {
-    if (packet.expiresAt <= Date.now()) return;
+  const handleIncomingPacket = useCallback(
+    async (packet: MeshPacket, fromNativeP2P = false) => {
+      if (packet.expiresAt <= Date.now()) return;
+      if (consumedPushIdsRef.current.has(packet.id)) return;
 
-    // Even in Offline Mode, the device remains a passive mesh relay node in the bubble
-    setRawPackets((prev) => {
-      if (prev.some((p) => p.id === packet.id)) return prev;
-      return [...prev, packet].sort((a, b) => a.createdAt - b.createdAt);
-    });
+      const isFromSelf = packet.senderDeviceId === deviceIdRef.current;
 
-    // If user is in Offline Mode (passive node only), do not play audio or trigger UI alerts
-    if (isOfflineRef.current) return;
-
-    // Only decode & alert if tuned to this packet's band
-    if (packet.bandId !== bandIdRef.current) return;
-
-    const alreadyPlayed = playedIdsRef.current.has(packet.id);
-    if (alreadyPlayed) return;
-    playedIdsRef.current.add(packet.id);
-
-    const nativeAlreadyHandlesAudio = fromNativeP2P && isNativeAndroidApp();
-    const isFromSelf = packet.senderDeviceId === deviceIdRef.current;
-    const decryptedText = await decryptPacketForBand(
-      bandIdRef.current,
-      packet,
-      privateBandsRef.current
-    );
-    if (!decryptedText) return;
-
-    let parsed: {text?: string; base64?: string; mimeType?: string} = {};
-    try {
-      parsed = JSON.parse(decryptedText);
-    } catch {
-      parsed = {text: decryptedText};
-    }
-
-    const decoded: DecodedMessage = {
-      packet,
-      text: parsed.text,
-      mediaBase64: parsed.base64,
-      mimeType: parsed.mimeType || packet.mimeType,
-    };
-
-    const band = getBandSpec(packet.bandId, privateBandsRef.current);
-
-    if (packet.kind === 'amber') {
-      setActiveAmberBanner(decoded);
-      if (!isFromSelf && !nativeAlreadyHandlesAudio) {
-        // Amber alerts break through even in Vibration-Only silent mode
-        playAmberBuzzTone(false);
-        triggerVibrationOnlyPulse(true);
-        if (parsed.text) {
-          setTimeout(() => {
-            speakTextTTS(`Alerta de ${packet.senderCallsign}: ${parsed.text}`);
-          }, 520);
-        }
-        if (
-          document.hidden &&
-          'Notification' in window &&
-          Notification.permission === 'granted'
-        ) {
-          new Notification(`ALERTA AMBER · ${packet.senderCallsign}`, {
-            body: parsed.text || 'Zumbido urgente en mesh chat',
-            icon: '/pwa-192x192.png',
-          });
-        }
-      }
-    } else if (packet.kind === 'voice' && parsed.base64 && !isFromSelf && !nativeAlreadyHandlesAudio) {
-      if (!isVibrationOnlyRef.current) {
-        if (isNativeAndroidApp()) {
-          void playNativeVoiceClip(packet.id, parsed.base64);
-        } else {
-          enqueueBase64Audio(
-            parsed.base64,
-            decoded.mimeType || 'audio/webm',
-            {
-              senderCallsign: packet.senderCallsign,
-              bandLabel: `${band.name} (${band.frequency})`,
-            },
-            () => setPlayingPacketId(packet.id),
-            () => setPlayingPacketId((cur) => (cur === packet.id ? null : cur)),
-            () => setAudioAutoplayBlocked(true)
-          );
-        }
-      } else {
-        // Vibration-only silent mode: no radio voice playback, only tactile vibration
-        triggerVibrationOnlyPulse(false);
-      }
-      if (
-        document.hidden &&
-        'Notification' in window &&
-        Notification.permission === 'granted'
-      ) {
-        new Notification(`Radio · ${packet.senderCallsign}`, {
-          body: `Mensaje de voz en ${band.name}`,
-          icon: '/pwa-192x192.png',
+      // Never keep sent Amber/Photo pushes around for re-opening
+      if (packet.kind === 'voice') {
+        setRawPackets((prev) => {
+          if (prev.some((p) => p.id === packet.id)) return prev;
+          return [...prev, packet].sort((a, b) => a.createdAt - b.createdAt);
         });
       }
-    }
-  }, []);
+
+      if (isFromSelf && packet.kind === 'voice') {
+        setTimeout(() => wipePacketById(packet.id), 4500);
+      }
+
+      // If user is in Offline Mode (passive node only), do not play audio or trigger UI alerts
+      if (isOfflineRef.current) return;
+
+      // Only decode & alert if tuned to this packet's band
+      if (packet.bandId !== bandIdRef.current) return;
+
+      const alreadyPlayed = playedIdsRef.current.has(packet.id);
+      if (alreadyPlayed) return;
+      playedIdsRef.current.add(packet.id);
+
+      const nativeAlreadyHandlesAudio = fromNativeP2P && isNativeAndroidApp();
+      const decryptedText = await decryptPacketForBand(
+        bandIdRef.current,
+        packet,
+        privateBandsRef.current
+      );
+      if (!decryptedText) return;
+
+      let parsed: {text?: string; base64?: string; mimeType?: string} = {};
+      try {
+        parsed = JSON.parse(decryptedText);
+      } catch {
+        parsed = {text: decryptedText};
+      }
+
+      const decoded: DecodedMessage = {
+        packet,
+        text: parsed.text,
+        mediaBase64: parsed.base64,
+        mimeType: parsed.mimeType || packet.mimeType,
+      };
+
+      const band = getBandSpec(packet.bandId, privateBandsRef.current);
+
+      if (packet.kind === 'amber') {
+        if (!isFromSelf) {
+          enqueuePushOverlay(decoded);
+          if (!nativeAlreadyHandlesAudio) {
+            // Amber alerts break through even in Vibration-Only silent mode
+            playAmberBuzzTone(false);
+            triggerVibrationOnlyPulse(true);
+            if (parsed.text) {
+              setTimeout(() => {
+                speakTextTTS(`Alerta de ${packet.senderCallsign}: ${parsed.text}`);
+              }, 520);
+            }
+          }
+        }
+      } else if (packet.kind === 'photo') {
+        if (!isFromSelf) {
+          enqueuePushOverlay(decoded);
+        }
+      } else if (packet.kind === 'voice' && parsed.base64 && !isFromSelf && !nativeAlreadyHandlesAudio) {
+        if (!isVibrationOnlyRef.current) {
+          if (isNativeAndroidApp()) {
+            void playNativeVoiceClip(packet.id, parsed.base64);
+          } else {
+            enqueueBase64Audio(
+              parsed.base64,
+              decoded.mimeType || 'audio/webm',
+              {
+                senderCallsign: packet.senderCallsign,
+                bandLabel: `${band.name} (${band.frequency})`,
+              },
+              () => setPlayingPacketId(packet.id),
+              () => {
+                setPlayingPacketId((cur) => (cur === packet.id ? null : cur));
+                wipePacketById(packet.id);
+              },
+              () => setAudioAutoplayBlocked(true)
+            );
+          }
+        } else {
+          // Vibration-only silent mode: no radio voice playback, only tactile vibration, burn once
+          triggerVibrationOnlyPulse(false);
+          setTimeout(() => wipePacketById(packet.id), 4500);
+        }
+      }
+    },
+    [enqueuePushOverlay, wipePacketById]
+  );
 
   // Re-decode visible band packets whenever rawPackets, privateBands, or tuned bandId changes
   useEffect(() => {
@@ -426,6 +461,7 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
         setPlayingPacketId(packetId);
       } else {
         setPlayingPacketId((cur) => (cur === packetId ? null : cur));
+        wipePacketById(packetId);
       }
     });
 
@@ -508,8 +544,8 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
           if (Array.isArray(msg.packets)) {
             for (const pkt of msg.packets as MeshPacket[]) {
               playedIdsRef.current.add(pkt.id);
+              consumedPushIdsRef.current.add(pkt.id);
             }
-            setRawPackets(msg.packets as MeshPacket[]);
           }
           return;
         }
@@ -518,15 +554,8 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
           const incoming = msg.packets as MeshPacket[];
           for (const pkt of incoming) {
             playedIdsRef.current.add(pkt.id);
+            consumedPushIdsRef.current.add(pkt.id);
           }
-          setRawPackets((prev) => {
-            const ids = new Set(prev.map((p) => p.id));
-            const merged = [...prev];
-            for (const pkt of incoming) {
-              if (!ids.has(pkt.id)) merged.push(pkt);
-            }
-            return merged.sort((a, b) => a.createdAt - b.createdAt);
-          });
           return;
         }
 
@@ -661,35 +690,16 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
     [bandId, deviceId, callsign, isRadioOffline, privateBands, handleIncomingPacket]
   );
 
-  const replayVoiceMessage = useCallback(
-    async (msg: DecodedMessage) => {
-      if (!msg.mediaBase64 || isVibrationOnly) return;
-      if (isNativeAndroidApp()) {
-        await playNativeVoiceClip(msg.packet.id, msg.mediaBase64);
-        return;
-      }
-      const band = getBandSpec(msg.packet.bandId, privateBands);
-      setPlayingPacketId(msg.packet.id);
-      await playBase64Audio(msg.mediaBase64, msg.mimeType || 'audio/webm', {
-        senderCallsign: msg.packet.senderCallsign,
-        bandLabel: `${band.name} (${band.frequency})`,
-      });
-      setPlayingPacketId((cur) => (cur === msg.packet.id ? null : cur));
-    },
-    [isVibrationOnly, privateBands]
-  );
-
   const wipeLocalEphemeralFeed = useCallback(() => {
     stopActiveAudioPlayback();
     void stopNativeAudioPlayback();
     setPlayingPacketId(null);
     setRawPackets((prev) => prev.filter((p) => p.bandId !== bandId));
-    setActiveAmberBanner(null);
+    pushQueueRef.current = pushQueueRef.current.filter((q) => q.packet.bandId !== bandId);
+    setActivePush((prev) =>
+      prev && prev.packet.bandId === bandId ? pushQueueRef.current.shift() ?? null : prev
+    );
   }, [bandId]);
-
-  const dismissAmberBanner = useCallback(() => {
-    setActiveAmberBanner(null);
-  }, []);
 
   const unlockSpeaker = useCallback(() => {
     unlockRadioAudio();
@@ -710,8 +720,8 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
     setIsVibrationOnly,
     connectionState,
     decodedMessages,
-    activeAmberBanner,
-    dismissAmberBanner,
+    activePush,
+    dismissActivePush,
     playingPacketId,
     audioAutoplayBlocked,
     unlockSpeaker,
@@ -719,7 +729,6 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
     clearRenameFeedback: () => setRenameFeedback(null),
     renameCallsign,
     sendPacket,
-    replayVoiceMessage,
     wipeLocalEphemeralFeed,
   };
 }
