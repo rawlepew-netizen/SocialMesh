@@ -1,15 +1,28 @@
 import {Capacitor, registerPlugin, type PluginListenerHandle} from '@capacitor/core';
-import type {MeshPacket} from './bands';
+import type {BandId, MeshPacket, PrivateBandConfig} from './bands';
 
 interface MeshBridgePlugin {
   startForegroundMesh(): Promise<void>;
   broadcastMeshPacket(options: {packetJson: string}): Promise<void>;
+  syncRadioState(options: {
+    deviceId: string;
+    bandId: string;
+    vibrationOnly: boolean;
+    radioOffline: boolean;
+    privateBandsJson: string;
+  }): Promise<void>;
+  playNativeVoiceClip(options: {packetId: string; base64: string}): Promise<void>;
+  stopNativePlayback(): Promise<void>;
   requestRadioAudioFocus(): Promise<void>;
   abandonRadioAudioFocus(): Promise<void>;
   shareApkSpore(): Promise<{ok: boolean; error?: string}>;
   addListener(
     eventName: 'meshPacket',
     listenerFunc: (data: {packetJson?: string}) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'nativePlaybackState',
+    listenerFunc: (data: {packetId?: string; playing?: boolean}) => void
   ): Promise<PluginListenerHandle>;
 }
 
@@ -27,6 +40,51 @@ export async function ensureNativeMeshForegroundService(): Promise<void> {
     await MeshBridge.startForegroundMesh();
   } catch {
     // Ignore if foreground service permission is pending
+  }
+}
+
+export async function syncNativeRadioState(state: {
+  deviceId: string;
+  bandId: BandId;
+  vibrationOnly: boolean;
+  radioOffline: boolean;
+  privateBands: PrivateBandConfig[];
+}): Promise<void> {
+  if (!MeshBridge) return;
+  try {
+    await MeshBridge.syncRadioState({
+      deviceId: state.deviceId,
+      bandId: state.bandId,
+      vibrationOnly: state.vibrationOnly,
+      radioOffline: state.radioOffline,
+      privateBandsJson: JSON.stringify(
+        state.privateBands.map((p) => ({
+          bandId: p.bandId,
+          shortName: p.shortName,
+          password: p.password,
+        }))
+      ),
+    });
+  } catch {
+    // Ignore sync error
+  }
+}
+
+export async function playNativeVoiceClip(packetId: string, base64: string): Promise<void> {
+  if (!MeshBridge || !base64) return;
+  try {
+    await MeshBridge.playNativeVoiceClip({packetId, base64});
+  } catch {
+    // Ignore playback error
+  }
+}
+
+export async function stopNativeAudioPlayback(): Promise<void> {
+  if (!MeshBridge) return;
+  try {
+    await MeshBridge.stopNativePlayback();
+  } catch {
+    // Ignore stop error
   }
 }
 
@@ -56,6 +114,37 @@ export function subscribeNativeMeshPackets(
       }
     } catch {
       // Ignore malformed JSON packet
+    }
+  })
+    .then((h) => {
+      if (cancelled) {
+        void h.remove();
+      } else {
+        handle = h;
+      }
+    })
+    .catch(() => {});
+
+  return () => {
+    cancelled = true;
+    if (handle) {
+      void handle.remove();
+      handle = null;
+    }
+  };
+}
+
+export function subscribeNativePlaybackState(
+  onState: (packetId: string, playing: boolean) => void
+): () => void {
+  if (!MeshBridge) return () => {};
+
+  let handle: PluginListenerHandle | null = null;
+  let cancelled = false;
+
+  MeshBridge.addListener('nativePlaybackState', (data) => {
+    if (data?.packetId) {
+      onState(data.packetId, Boolean(data.playing));
     }
   })
     .then((h) => {

@@ -32,7 +32,7 @@ public class MeshBridgePlugin extends Plugin {
 
     private AudioFocusRequest activeAudioFocusRequest;
     private final AudioManager.OnAudioFocusChangeListener legacyFocusListener = focusChange -> {
-        // Focus changes handled transparently by WebView audio element
+        // Focus changes handled transparently by WebView / Native player
     };
 
     public static void emitIncomingPacket(String packetJson) {
@@ -42,6 +42,16 @@ public class MeshBridgePlugin extends Plugin {
         JSObject data = new JSObject();
         data.put("packetJson", packetJson);
         plugin.notifyListeners("meshPacket", data);
+    }
+
+    public static void emitPlaybackState(String packetId, boolean playing) {
+        if (packetId == null || packetId.isEmpty()) return;
+        MeshBridgePlugin plugin = activeInstance.get();
+        if (plugin == null || plugin.getBridge() == null) return;
+        JSObject data = new JSObject();
+        data.put("packetId", packetId);
+        data.put("playing", playing);
+        plugin.notifyListeners("nativePlaybackState", data);
     }
 
     @Override
@@ -76,6 +86,39 @@ public class MeshBridgePlugin extends Plugin {
         if (packetJson != null && !packetJson.isEmpty()) {
             MeshForegroundService.broadcastPacketJson(packetJson);
         }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void syncRadioState(PluginCall call) {
+        String deviceId = call.getString("deviceId", "");
+        String bandId = call.getString("bandId", "public");
+        boolean vibrationOnly = Boolean.TRUE.equals(call.getBoolean("vibrationOnly", false));
+        boolean radioOffline = Boolean.TRUE.equals(call.getBoolean("radioOffline", false));
+        String privateBandsJson = call.getString("privateBandsJson", "[]");
+        MeshForegroundService.updateRadioState(
+            deviceId,
+            bandId,
+            vibrationOnly,
+            radioOffline,
+            privateBandsJson
+        );
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void playNativeVoiceClip(PluginCall call) {
+        String packetId = call.getString("packetId", "");
+        String base64 = call.getString("base64", "");
+        if (base64 != null && !base64.isEmpty()) {
+            MeshForegroundService.playLocalClipBase64(packetId, base64);
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void stopNativePlayback(PluginCall call) {
+        MeshForegroundService.stopNativePlayback();
         call.resolve();
     }
 

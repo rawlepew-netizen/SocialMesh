@@ -44,6 +44,7 @@ import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -63,14 +64,22 @@ public class MeshForegroundService extends Service {
     private static volatile WeakReference<MeshForegroundService> activeService =
         new WeakReference<>(null);
 
+    private static volatile String localDeviceId = "";
+    private static volatile String tunedBandId = "public";
+    private static volatile boolean vibrationOnly = false;
+    private static volatile boolean radioOffline = false;
+    private static volatile Map<String, String> privateBandSeeds = Collections.emptyMap();
+
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService meshExecutor = Executors.newCachedThreadPool();
     private final Set<String> connectedEndpoints = ConcurrentHashMap.newKeySet();
     private final Set<String> pendingEndpoints = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, Long> seenPackets = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Long> playedPackets = new ConcurrentHashMap<>();
 
     private PowerManager.WakeLock wakeLock;
     private ConnectionsClient connectionsClient;
+    private NativeRadioAudioPlayer audioPlayer;
     private String localEndpointName;
     private volatile boolean isAdvertising = false;
     private volatile boolean isDiscovering = false;
@@ -90,12 +99,45 @@ public class MeshForegroundService extends Service {
         }
     }
 
+    public static void updateRadioState(
+        String deviceId,
+        String bandId,
+        boolean isVibrationOnly,
+        boolean isRadioOffline,
+        String privateBandsJson
+    ) {
+        localDeviceId = deviceId != null ? deviceId : "";
+        tunedBandId = (bandId != null && !bandId.isEmpty()) ? bandId : "public";
+        vibrationOnly = isVibrationOnly;
+        radioOffline = isRadioOffline;
+        privateBandSeeds = NativeBandCrypto.buildPrivateBandSeeds(privateBandsJson);
+
+        if (isVibrationOnly || isRadioOffline) {
+            stopNativePlayback();
+        }
+    }
+
+    public static void playLocalClipBase64(String packetId, String base64Audio) {
+        MeshForegroundService service = activeService.get();
+        if (service != null && service.audioPlayer != null) {
+            service.audioPlayer.enqueueVoiceClip(packetId, base64Audio, true);
+        }
+    }
+
+    public static void stopNativePlayback() {
+        MeshForegroundService service = activeService.get();
+        if (service != null && service.audioPlayer != null) {
+            service.audioPlayer.stopActivePlayback();
+        }
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
         activeService = new WeakReference<>(this);
         localEndpointName = "n-" + Long.toHexString(new SecureRandom().nextLong());
         connectionsClient = Nearby.getConnectionsClient(this);
+        audioPlayer = new NativeRadioAudioPlayer(this);
         createNotificationChannel();
 
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
@@ -150,6 +192,11 @@ public class MeshForegroundService extends Service {
         connectedEndpoints.clear();
         pendingEndpoints.clear();
         seenPackets.clear();
+        playedPackets.clear();
+        if (audioPlayer != null) {
+            audioPlayer.shutdown();
+            audioPlayer = null;
+        }
         if (connectionsClient != null) {
             try {
                 connectionsClient.stopAdvertising();
@@ -334,12 +381,13 @@ public class MeshForegroundService extends Service {
     private void handleLocalOutgoingJson(String packetJson) {
         try {
             long now = System.currentTimeMillis();
-            pruneExpiredSeenPackets(now);
+            pruneExpiredMaps(now);
             JSONObject obj = new JSONObject(packetJson);
             String id = obj.optString("id", "");
             long expiresAt = obj.optLong("expiresAt", now + 60_000L);
             if (!id.isEmpty()) {
                 seenPackets.putIfAbsent(id, expiresAt);
+                playedPackets.putIfAbsent(id, expiresAt);
             }
             sendRawJsonToPeers(packetJson, null);
         } catch (Exception ignored) {
@@ -350,7 +398,7 @@ public class MeshForegroundService extends Service {
     private void handleIncomingPayloadBytes(String sourceEndpointId, byte[] rawBytes) {
         try {
             long now = System.currentTimeMillis();
-            pruneExpiredSeenPackets(now);
+            pruneExpiredMaps(now);
 
             String json = new String(rawBytes, StandardCharsets.UTF_8);
             JSONObject obj = new JSONObject(json);
@@ -364,8 +412,11 @@ public class MeshForegroundService extends Service {
                 return;
             }
 
-            // Deliver silently to JS runtime without any peer/node notifications
+            // Deliver silently to JS UI if WebView is active
             MeshBridgePlugin.emitIncomingPacket(json);
+
+            // Native background playback even when screen is off or WebView is paused
+            processNativePlaybackIfEligible(obj, id, expiresAt);
 
             // Multi-hop Amber-style mesh relay to other connected peers
             int hops = obj.optInt("hops", 1);
@@ -375,6 +426,45 @@ public class MeshForegroundService extends Service {
             }
         } catch (Exception ignored) {
             // Ignore malformed incoming packet
+        }
+    }
+
+    private void processNativePlaybackIfEligible(JSONObject obj, String id, long expiresAt) {
+        if (audioPlayer == null || radioOffline) return;
+
+        String packetBandId = obj.optString("bandId", "");
+        String currentBand = tunedBandId;
+        if (!currentBand.equals(packetBandId)) return;
+
+        String senderDeviceId = obj.optString("senderDeviceId", "");
+        if (!localDeviceId.isEmpty() && localDeviceId.equals(senderDeviceId)) return;
+
+        if (playedPackets.putIfAbsent(id, expiresAt) != null) return;
+
+        String decrypted = NativeBandCrypto.decryptPacketPayload(obj, currentBand, privateBandSeeds);
+        if (decrypted == null || decrypted.isEmpty()) return;
+
+        String text = null;
+        String base64 = null;
+        try {
+            JSONObject payloadObj = new JSONObject(decrypted);
+            text = payloadObj.optString("text", "");
+            base64 = payloadObj.optString("base64", "");
+        } catch (Exception e) {
+            text = decrypted;
+        }
+
+        String kind = obj.optString("kind", "");
+        String senderCallsign = obj.optString("senderCallsign", "Radio");
+
+        if ("amber".equals(kind)) {
+            audioPlayer.triggerAmberAlert(senderCallsign, text);
+        } else if ("voice".equals(kind) && base64 != null && !base64.isEmpty()) {
+            if (!vibrationOnly) {
+                audioPlayer.enqueueVoiceClip(id, base64, true);
+            } else {
+                audioPlayer.vibrateSilentMessage();
+            }
         }
     }
 
@@ -402,9 +492,14 @@ public class MeshForegroundService extends Service {
         }
     }
 
-    private void pruneExpiredSeenPackets(long now) {
-        if (seenPackets.isEmpty()) return;
-        Iterator<Map.Entry<String, Long>> it = seenPackets.entrySet().iterator();
+    private void pruneExpiredMaps(long now) {
+        pruneMap(seenPackets, now);
+        pruneMap(playedPackets, now);
+    }
+
+    private void pruneMap(ConcurrentHashMap<String, Long> map, long now) {
+        if (map.isEmpty()) return;
+        Iterator<Map.Entry<String, Long>> it = map.entrySet().iterator();
         while (it.hasNext()) {
             Map.Entry<String, Long> entry = it.next();
             if (entry.getValue() <= now) {

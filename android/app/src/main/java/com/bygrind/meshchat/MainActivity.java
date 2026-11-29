@@ -33,6 +33,9 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(MeshBridgePlugin.class);
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            getBridge().getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
+        }
         requestMeshPermissions();
     }
 

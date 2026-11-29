@@ -29,7 +29,11 @@ import {
   broadcastNativeMeshPacket,
   ensureNativeMeshForegroundService,
   isNativeAndroidApp,
+  playNativeVoiceClip,
+  stopNativeAudioPlayback,
   subscribeNativeMeshPackets,
+  subscribeNativePlaybackState,
+  syncNativeRadioState,
 } from '../lib/nativeMeshBridge';
 
 export interface DecodedMessage {
@@ -123,6 +127,7 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
     isVibrationOnlyRef.current = isVibrationOnly;
     if (isVibrationOnly) {
       stopActiveAudioPlayback();
+      void stopNativeAudioPlayback();
       setPlayingPacketId(null);
     }
     if (wsRef.current?.readyState === WebSocket.OPEN) {
@@ -134,9 +139,20 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
     isOfflineRef.current = isRadioOffline;
     if (isRadioOffline) {
       stopActiveAudioPlayback();
+      void stopNativeAudioPlayback();
       setPlayingPacketId(null);
     }
   }, [isRadioOffline]);
+
+  useEffect(() => {
+    void syncNativeRadioState({
+      deviceId,
+      bandId,
+      vibrationOnly: isVibrationOnly,
+      radioOffline: isRadioOffline,
+      privateBands,
+    });
+  }, [deviceId, bandId, isVibrationOnly, isRadioOffline, privateBands]);
 
   useEffect(() => {
     bandIdRef.current = bandId;
@@ -248,7 +264,7 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
     return () => clearInterval(timer);
   }, []);
 
-  const handleIncomingPacket = useCallback(async (packet: MeshPacket) => {
+  const handleIncomingPacket = useCallback(async (packet: MeshPacket, fromNativeP2P = false) => {
     if (packet.expiresAt <= Date.now()) return;
 
     // Even in Offline Mode, the device remains a passive mesh relay node in the bubble
@@ -267,6 +283,7 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
     if (alreadyPlayed) return;
     playedIdsRef.current.add(packet.id);
 
+    const nativeAlreadyHandlesAudio = fromNativeP2P && isNativeAndroidApp();
     const isFromSelf = packet.senderDeviceId === deviceIdRef.current;
     const decryptedText = await decryptPacketForBand(
       bandIdRef.current,
@@ -293,7 +310,7 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
 
     if (packet.kind === 'amber') {
       setActiveAmberBanner(decoded);
-      if (!isFromSelf) {
+      if (!isFromSelf && !nativeAlreadyHandlesAudio) {
         // Amber alerts break through even in Vibration-Only silent mode
         playAmberBuzzTone(false);
         triggerVibrationOnlyPulse(true);
@@ -313,19 +330,23 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
           });
         }
       }
-    } else if (packet.kind === 'voice' && parsed.base64 && !isFromSelf) {
+    } else if (packet.kind === 'voice' && parsed.base64 && !isFromSelf && !nativeAlreadyHandlesAudio) {
       if (!isVibrationOnlyRef.current) {
-        enqueueBase64Audio(
-          parsed.base64,
-          decoded.mimeType || 'audio/webm',
-          {
-            senderCallsign: packet.senderCallsign,
-            bandLabel: `${band.name} (${band.frequency})`,
-          },
-          () => setPlayingPacketId(packet.id),
-          () => setPlayingPacketId((cur) => (cur === packet.id ? null : cur)),
-          () => setAudioAutoplayBlocked(true)
-        );
+        if (isNativeAndroidApp()) {
+          void playNativeVoiceClip(packet.id, parsed.base64);
+        } else {
+          enqueueBase64Audio(
+            parsed.base64,
+            decoded.mimeType || 'audio/webm',
+            {
+              senderCallsign: packet.senderCallsign,
+              bandLabel: `${band.name} (${band.frequency})`,
+            },
+            () => setPlayingPacketId(packet.id),
+            () => setPlayingPacketId((cur) => (cur === packet.id ? null : cur)),
+            () => setAudioAutoplayBlocked(true)
+          );
+        }
       } else {
         // Vibration-only silent mode: no radio voice playback, only tactile vibration
         triggerVibrationOnlyPulse(false);
@@ -395,7 +416,16 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
 
     const unsubscribeNative = subscribeNativeMeshPackets((packet) => {
       if (!disposed) {
-        void handleIncomingPacket(packet);
+        void handleIncomingPacket(packet, true);
+      }
+    });
+
+    const unsubscribeNativePlayback = subscribeNativePlaybackState((packetId, playing) => {
+      if (disposed) return;
+      if (playing) {
+        setPlayingPacketId(packetId);
+      } else {
+        setPlayingPacketId((cur) => (cur === packetId ? null : cur));
       }
     });
 
@@ -547,6 +577,7 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
     return () => {
       disposed = true;
       unsubscribeNative();
+      unsubscribeNativePlayback();
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         wsRef.current.close();
@@ -633,6 +664,10 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
   const replayVoiceMessage = useCallback(
     async (msg: DecodedMessage) => {
       if (!msg.mediaBase64 || isVibrationOnly) return;
+      if (isNativeAndroidApp()) {
+        await playNativeVoiceClip(msg.packet.id, msg.mediaBase64);
+        return;
+      }
       const band = getBandSpec(msg.packet.bandId, privateBands);
       setPlayingPacketId(msg.packet.id);
       await playBase64Audio(msg.mediaBase64, msg.mimeType || 'audio/webm', {
@@ -646,6 +681,7 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
 
   const wipeLocalEphemeralFeed = useCallback(() => {
     stopActiveAudioPlayback();
+    void stopNativeAudioPlayback();
     setPlayingPacketId(null);
     setRawPackets((prev) => prev.filter((p) => p.bandId !== bandId));
     setActiveAmberBanner(null);
