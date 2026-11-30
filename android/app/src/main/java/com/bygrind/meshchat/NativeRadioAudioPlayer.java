@@ -15,6 +15,8 @@ import android.os.VibratorManager;
 import android.speech.tts.TextToSpeech;
 import android.util.Base64;
 
+import java.io.File;
+import java.io.FileOutputStream;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -159,6 +161,7 @@ public final class NativeRadioAudioPlayer {
         MediaPlayer mp = new MediaPlayer();
         CountDownLatch latch = new CountDownLatch(1);
         activeMediaPlayer.set(mp);
+        File tempFile = null;
 
         try {
             mp.setAudioAttributes(
@@ -172,7 +175,18 @@ public final class NativeRadioAudioPlayer {
                 latch.countDown();
                 return true;
             });
-            mp.setDataSource(new InMemoryMediaDataSource(audioBytes));
+
+            try {
+                tempFile = File.createTempFile("rx_", ".webm", appContext.getCacheDir());
+                try (FileOutputStream fos = new FileOutputStream(tempFile)) {
+                    fos.write(audioBytes);
+                    fos.flush();
+                }
+                mp.setDataSource(tempFile.getAbsolutePath());
+            } catch (Exception fileErr) {
+                mp.setDataSource(new InMemoryMediaDataSource(audioBytes));
+            }
+
             mp.prepare();
             mp.start();
             latch.await(MAX_CLIP_WAIT_SECONDS, TimeUnit.SECONDS);
@@ -191,6 +205,11 @@ public final class NativeRadioAudioPlayer {
                 mp.release();
             } catch (Exception ignored) {
                 // Ignore
+            }
+            if (tempFile != null && tempFile.exists()) {
+                // Ephemeral wipe immediately after playback
+                //noinspection ResultOfMethodCallIgnored
+                tempFile.delete();
             }
         }
     }

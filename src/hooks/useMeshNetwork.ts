@@ -8,6 +8,7 @@ import {
   type PacketKind,
   type PrivateBandConfig,
   type PrivateBandId,
+  type SharedWaypointPayload,
 } from '../lib/bands';
 import {
   computePrivateBandId,
@@ -29,10 +30,14 @@ import {
   ensureNativeMeshForegroundService,
   isNativeAndroidApp,
   playNativeVoiceClip,
+  reconnectNativeMesh,
+  requestNativeMeshStatus,
   stopNativeAudioPlayback,
   subscribeNativeMeshPackets,
+  subscribeNativeMeshStatus,
   subscribeNativePlaybackState,
   syncNativeRadioState,
+  type NativeMeshStatus,
 } from '../lib/nativeMeshBridge';
 
 export interface DecodedMessage {
@@ -40,7 +45,36 @@ export interface DecodedMessage {
   text?: string;
   mediaBase64?: string;
   mimeType?: string;
+  waypoint?: SharedWaypointPayload;
   decryptionFailed?: boolean;
+}
+
+const VALID_WP_ICONS = new Set(['pin', 'camp', 'water', 'peak', 'alert']);
+function parseSharedWaypoint(raw: unknown): SharedWaypointPayload | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (
+    typeof obj.name !== 'string' ||
+    typeof obj.lat !== 'number' ||
+    typeof obj.lon !== 'number' ||
+    !Number.isFinite(obj.lat) ||
+    !Number.isFinite(obj.lon)
+  ) {
+    return undefined;
+  }
+  const icon =
+    typeof obj.icon === 'string' && VALID_WP_ICONS.has(obj.icon)
+      ? (obj.icon as SharedWaypointPayload['icon'])
+      : 'pin';
+  return {
+    name: obj.name.trim().slice(0, 28) || 'Waypoint',
+    lat: obj.lat,
+    lon: obj.lon,
+    alt: typeof obj.alt === 'number' && Number.isFinite(obj.alt) ? obj.alt : undefined,
+    icon,
+    accuracy:
+      typeof obj.accuracy === 'number' && Number.isFinite(obj.accuracy) ? obj.accuracy : undefined,
+  };
 }
 
 const CALLSIGN_PREF_KEY = 'mesh_chat_callsign_pref_v1';
@@ -98,6 +132,7 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
   const [isRadioOffline, setIsRadioOffline] = useState(false);
   const [isVibrationOnly, setIsVibrationOnly] = useState(false);
   const [connectionState, setConnectionState] = useState<'connected' | 'connecting' | 'offline'>('connecting');
+  const [nativeMeshStatus, setNativeMeshStatus] = useState<NativeMeshStatus | null>(null);
   const [rawPackets, setRawPackets] = useState<MeshPacket[]>([]);
   const [decodedMessages, setDecodedMessages] = useState<DecodedMessage[]>([]);
   const [activePush, setActivePush] = useState<DecodedMessage | null>(null);
@@ -335,7 +370,7 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
       );
       if (!decryptedText) return;
 
-      let parsed: {text?: string; base64?: string; mimeType?: string} = {};
+      let parsed: {text?: string; base64?: string; mimeType?: string; waypoint?: unknown} = {};
       try {
         parsed = JSON.parse(decryptedText);
       } catch {
@@ -347,6 +382,7 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
         text: parsed.text,
         mediaBase64: parsed.base64,
         mimeType: parsed.mimeType || packet.mimeType,
+        waypoint: parseSharedWaypoint(parsed.waypoint),
       };
 
       const band = getBandSpec(packet.bandId, privateBandsRef.current);
@@ -415,12 +451,18 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
           continue;
         }
         try {
-          const parsed = JSON.parse(plain) as {text?: string; base64?: string; mimeType?: string};
+          const parsed = JSON.parse(plain) as {
+            text?: string;
+            base64?: string;
+            mimeType?: string;
+            waypoint?: unknown;
+          };
           results.push({
             packet: pkt,
             text: parsed.text,
             mediaBase64: parsed.base64,
             mimeType: parsed.mimeType || pkt.mimeType,
+            waypoint: parseSharedWaypoint(parsed.waypoint),
           });
         } catch {
           results.push({packet: pkt, text: plain});
@@ -446,7 +488,28 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
     const customRelay = (import.meta.env.VITE_MESH_RELAY_URL as string | undefined)?.trim();
 
     if (isNative) {
-      setConnectionState('connected');
+      setConnectionState('connecting');
+    }
+
+    const applyNativeStatus = (status: NativeMeshStatus) => {
+      if (disposed) return;
+      setNativeMeshStatus(status);
+      if (isNative) {
+        const radiosReady =
+          status.permissionsGranted && status.bluetoothEnabled && status.locationEnabled;
+        setConnectionState(
+          radiosReady && (status.connectedPeers > 0 || status.isAdvertising || status.isDiscovering)
+            ? 'connected'
+            : 'connecting'
+        );
+      }
+    };
+
+    const unsubscribeNativeStatus = subscribeNativeMeshStatus(applyNativeStatus);
+    if (isNative) {
+      void requestNativeMeshStatus().then((snap) => {
+        if (snap) applyNativeStatus(snap);
+      });
     }
 
     const unsubscribeNative = subscribeNativeMeshPackets((packet) => {
@@ -494,7 +557,6 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
       if (disposed) return;
       const relayUrl = resolveRelayUrl();
       if (!relayUrl) {
-        if (isNative) setConnectionState('connected');
         return;
       }
       if (!isNative) {
@@ -605,6 +667,7 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
 
     return () => {
       disposed = true;
+      unsubscribeNativeStatus();
       unsubscribeNative();
       unsubscribeNativePlayback();
       if (reconnectTimer) clearTimeout(reconnectTimer);
@@ -640,17 +703,44 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
     []
   );
 
+  const enableRadioOnline = useCallback(() => {
+    isOfflineRef.current = false;
+    setIsRadioOffline(false);
+  }, []);
+
   const sendPacket = useCallback(
     async (
       kind: PacketKind,
-      payload: {text?: string; base64?: string; mimeType?: string},
+      payload: {
+        text?: string;
+        base64?: string;
+        mimeType?: string;
+        waypoint?: SharedWaypointPayload;
+      },
       ttlSeconds: number,
-      durationMs?: number
+      durationMs?: number,
+      targetBandId?: BandId
     ): Promise<boolean> => {
-      if (isRadioOffline) return false;
+      if (isOfflineRef.current) return false;
+
+      const txBandId = targetBandId ?? bandIdRef.current;
+      if (txBandId !== bandIdRef.current) {
+        bandIdRef.current = txBandId;
+        setBandId(txBandId);
+        if (wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(JSON.stringify({type: 'node:band', bandId: txBandId}));
+        }
+        void syncNativeRadioState({
+          deviceId: deviceIdRef.current,
+          bandId: txBandId,
+          vibrationOnly: isVibrationOnlyRef.current,
+          radioOffline: isOfflineRef.current,
+          privateBands: privateBandsRef.current,
+        });
+      }
 
       const serialized = JSON.stringify(payload);
-      const enc = await encryptPayloadForBand(bandId, serialized, privateBands);
+      const enc = await encryptPayloadForBand(txBandId, serialized, privateBandsRef.current);
       const now = Date.now();
       const id =
         typeof crypto.randomUUID === 'function'
@@ -660,14 +750,14 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
       const packet: MeshPacket = {
         id,
         kind,
-        bandId,
-        senderDeviceId: deviceId,
-        senderCallsign: callsign,
+        bandId: txBandId,
+        senderDeviceId: deviceIdRef.current,
+        senderCallsign: callsignRef.current,
         createdAt: now,
         expiresAt: now + ttlSeconds * 1000,
         ttlSeconds,
         hops: 1,
-        relayPath: [callsign],
+        relayPath: [callsignRef.current],
         encrypted: enc.encrypted,
         iv: enc.iv,
         ciphertext: enc.ciphertext,
@@ -687,7 +777,7 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
       }
       return true;
     },
-    [bandId, deviceId, callsign, isRadioOffline, privateBands, handleIncomingPacket]
+    [handleIncomingPacket]
   );
 
   const wipeLocalEphemeralFeed = useCallback(() => {
@@ -716,9 +806,12 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
     leaveAndForgetPrivateBand,
     isRadioOffline,
     setIsRadioOffline,
+    enableRadioOnline,
     isVibrationOnly,
     setIsVibrationOnly,
     connectionState,
+    nativeMeshStatus,
+    reconnectMesh: reconnectNativeMesh,
     decodedMessages,
     activePush,
     dismissActivePush,

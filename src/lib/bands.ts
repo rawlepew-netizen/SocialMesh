@@ -156,6 +156,15 @@ export interface MeshNode {
   muted?: boolean;
 }
 
+export interface SharedWaypointPayload {
+  name: string;
+  lat: number;
+  lon: number;
+  alt?: number;
+  icon: 'pin' | 'camp' | 'water' | 'peak' | 'alert';
+  accuracy?: number;
+}
+
 export interface MeshPacket {
   id: string;
   kind: PacketKind;

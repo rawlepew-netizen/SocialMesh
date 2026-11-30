@@ -6,9 +6,13 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
+import android.location.LocationManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -35,6 +39,7 @@ import com.google.android.gms.nearby.connection.PayloadCallback;
 import com.google.android.gms.nearby.connection.PayloadTransferUpdate;
 import com.google.android.gms.nearby.connection.Strategy;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
@@ -60,6 +65,10 @@ public class MeshForegroundService extends Service {
     private static final int MAX_HOPS = 6;
     private static final int MAX_BYTES_PAYLOAD = 30_000;
     private static final int MAX_STREAM_BYTES = 2 * 1024 * 1024;
+    private static final int MAX_RELAY_CACHE = 24;
+    private static final long WATCHDOG_INTERVAL_MS = 6_500L;
+    private static final long PENDING_TIMEOUT_MS = 10_000L;
+    private static final long TIEBREAK_FALLBACK_MS = 5_500L;
 
     private static volatile WeakReference<MeshForegroundService> activeService =
         new WeakReference<>(null);
@@ -72,10 +81,13 @@ public class MeshForegroundService extends Service {
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService meshExecutor = Executors.newCachedThreadPool();
+
     private final Set<String> connectedEndpoints = ConcurrentHashMap.newKeySet();
-    private final Set<String> pendingEndpoints = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<String, Long> pendingEndpoints = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, DiscoveredPeer> discoveredPeers = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Long> seenPackets = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Long> playedPackets = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, CachedRelayPacket> relayCache = new ConcurrentHashMap<>();
 
     private PowerManager.WakeLock wakeLock;
     private ConnectionsClient connectionsClient;
@@ -83,11 +95,71 @@ public class MeshForegroundService extends Service {
     private String localEndpointName;
     private volatile boolean isAdvertising = false;
     private volatile boolean isDiscovering = false;
+    private volatile boolean advertisingStartInFlight = false;
+    private volatile boolean discoveryStartInFlight = false;
+    private volatile String lastMeshError = "";
+
+    private static final class DiscoveredPeer {
+        final String endpointName;
+        final long firstSeenAt;
+        volatile long lastAttemptAt;
+
+        DiscoveredPeer(String endpointName, long now) {
+            this.endpointName = endpointName != null ? endpointName : "";
+            this.firstSeenAt = now;
+            this.lastAttemptAt = 0L;
+        }
+    }
+
+    private static final class CachedRelayPacket {
+        final String json;
+        final long expiresAt;
+
+        CachedRelayPacket(String json, long expiresAt) {
+            this.json = json;
+            this.expiresAt = expiresAt;
+        }
+    }
+
+    public static boolean hasRequiredPermissions(Context context) {
+        if (context == null) return false;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (!hasPerm(context, Manifest.permission.BLUETOOTH_SCAN)
+                || !hasPerm(context, Manifest.permission.BLUETOOTH_ADVERTISE)
+                || !hasPerm(context, Manifest.permission.BLUETOOTH_CONNECT)) {
+                return false;
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (!hasPerm(context, Manifest.permission.NEARBY_WIFI_DEVICES)) {
+                return false;
+            }
+        }
+        return hasPerm(context, Manifest.permission.ACCESS_FINE_LOCATION)
+            || hasPerm(context, Manifest.permission.ACCESS_COARSE_LOCATION);
+    }
+
+    private static boolean hasPerm(Context context, String permission) {
+        return ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED;
+    }
 
     public static void restartDiscoveryIfNeeded() {
         MeshForegroundService service = activeService.get();
         if (service != null) {
-            service.mainHandler.post(service::startMeshEnginesIfPermitted);
+            service.mainHandler.post(() -> {
+                service.startMeshEnginesIfPermitted(false);
+                service.emitStatusToUi();
+            });
+        }
+    }
+
+    public static void forceMeshReconnect() {
+        MeshForegroundService service = activeService.get();
+        if (service != null) {
+            service.mainHandler.post(() -> {
+                service.resetDiscoveryAndRestart();
+                service.emitStatusToUi();
+            });
         }
     }
 
@@ -117,6 +189,24 @@ public class MeshForegroundService extends Service {
         }
     }
 
+    public static void emitCurrentStatusSnapshot(Context context) {
+        MeshForegroundService service = activeService.get();
+        if (service != null) {
+            service.emitStatusToUi();
+            return;
+        }
+        MeshBridgePlugin.emitMeshStatus(
+            0,
+            0,
+            false,
+            false,
+            hasRequiredPermissions(context),
+            isBluetoothEnabled(context),
+            isLocationEnabled(context),
+            ""
+        );
+    }
+
     public static void playLocalClipBase64(String packetId, String base64Audio) {
         MeshForegroundService service = activeService.get();
         if (service != null && service.audioPlayer != null) {
@@ -131,11 +221,35 @@ public class MeshForegroundService extends Service {
         }
     }
 
+    private final Runnable watchdogRunnable = new Runnable() {
+        @Override
+        public void run() {
+            long now = System.currentTimeMillis();
+            pruneExpiredMaps(now);
+
+            // Clear stuck pending connection requests after 10 seconds
+            Iterator<Map.Entry<String, Long>> pendingIt = pendingEndpoints.entrySet().iterator();
+            while (pendingIt.hasNext()) {
+                Map.Entry<String, Long> entry = pendingIt.next();
+                if (now - entry.getValue() > PENDING_TIMEOUT_MS) {
+                    pendingIt.remove();
+                }
+            }
+
+            if (hasRequiredPermissions(MeshForegroundService.this)) {
+                startMeshEnginesIfPermitted(false);
+                retryPendingDiscoveredPeers(now);
+            }
+            emitStatusToUi();
+            mainHandler.postDelayed(this, WATCHDOG_INTERVAL_MS);
+        }
+    };
+
     @Override
     public void onCreate() {
         super.onCreate();
         activeService = new WeakReference<>(this);
-        localEndpointName = "n-" + Long.toHexString(new SecureRandom().nextLong());
+        localEndpointName = "mc-" + Long.toHexString(new SecureRandom().nextLong());
         connectionsClient = Nearby.getConnectionsClient(this);
         audioPlayer = new NativeRadioAudioPlayer(this);
         createNotificationChannel();
@@ -148,10 +262,17 @@ public class MeshForegroundService extends Service {
                 wakeLock.acquire();
             }
         }
+        mainHandler.postDelayed(watchdogRunnable, WATCHDOG_INTERVAL_MS);
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (!hasRequiredPermissions(this)) {
+            emitStatusToUi();
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+
         Intent openIntent = new Intent(this, MainActivity.class);
         openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
@@ -162,7 +283,7 @@ public class MeshForegroundService extends Service {
 
         Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("mesh chat")
-            .setContentText("Red activa en segundo plano")
+            .setContentText("Malla P2P activa en segundo plano")
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setOngoing(true)
             .setSilent(true)
@@ -170,29 +291,44 @@ public class MeshForegroundService extends Service {
             .setContentIntent(pendingIntent)
             .build();
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-            );
-        } else {
-            startForeground(NOTIFICATION_ID, notification);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                );
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
+        } catch (SecurityException secEx) {
+            lastMeshError = "Permisos Nearby/Bluetooth requeridos";
+            emitStatusToUi();
+            stopSelf();
+            return START_NOT_STICKY;
         }
 
-        mainHandler.post(this::startMeshEnginesIfPermitted);
+        mainHandler.post(() -> {
+            startMeshEnginesIfPermitted(false);
+            emitStatusToUi();
+        });
         return START_STICKY;
     }
 
     @Override
     public void onDestroy() {
         activeService = new WeakReference<>(null);
+        mainHandler.removeCallbacks(watchdogRunnable);
         isAdvertising = false;
         isDiscovering = false;
+        advertisingStartInFlight = false;
+        discoveryStartInFlight = false;
         connectedEndpoints.clear();
         pendingEndpoints.clear();
+        discoveredPeers.clear();
         seenPackets.clear();
         playedPackets.clear();
+        relayCache.clear();
         if (audioPlayer != null) {
             audioPlayer.shutdown();
             audioPlayer = null;
@@ -218,94 +354,161 @@ public class MeshForegroundService extends Service {
         return null;
     }
 
-    private boolean hasPerm(String permission) {
-        return ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED;
+    private void resetDiscoveryAndRestart() {
+        if (connectionsClient == null) return;
+        try {
+            connectionsClient.stopAdvertising();
+            connectionsClient.stopDiscovery();
+        } catch (Exception ignored) {
+            // Ignore
+        }
+        isAdvertising = false;
+        isDiscovering = false;
+        advertisingStartInFlight = false;
+        discoveryStartInFlight = false;
+        pendingEndpoints.clear();
+        lastMeshError = "";
+        mainHandler.postDelayed(() -> startMeshEnginesIfPermitted(true), 350L);
     }
 
-    private boolean hasMeshTransportPermissions() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (!hasPerm(Manifest.permission.BLUETOOTH_SCAN)
-                || !hasPerm(Manifest.permission.BLUETOOTH_ADVERTISE)
-                || !hasPerm(Manifest.permission.BLUETOOTH_CONNECT)) {
-                return false;
-            }
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (!hasPerm(Manifest.permission.NEARBY_WIFI_DEVICES)) {
-                return false;
-            }
-        } else {
-            if (!hasPerm(Manifest.permission.ACCESS_FINE_LOCATION)
-                && !hasPerm(Manifest.permission.ACCESS_COARSE_LOCATION)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private void startMeshEnginesIfPermitted() {
-        if (connectionsClient == null || !hasMeshTransportPermissions()) {
+    private void startMeshEnginesIfPermitted(boolean force) {
+        if (connectionsClient == null || !hasRequiredPermissions(this)) {
+            emitStatusToUi();
             return;
         }
-        startSilentAdvertising();
-        startSilentDiscovery();
+        if (!isBluetoothEnabled(this)) {
+            lastMeshError = "Bluetooth apagado";
+            isAdvertising = false;
+            isDiscovering = false;
+            emitStatusToUi();
+            return;
+        }
+        if (!isLocationEnabled(this)) {
+            lastMeshError = "Ubicación del teléfono apagada";
+            isAdvertising = false;
+            isDiscovering = false;
+            emitStatusToUi();
+            return;
+        }
+        if (force || !isAdvertising) {
+            startSilentAdvertising();
+        }
+        if (force || !isDiscovering) {
+            startSilentDiscovery();
+        }
     }
 
     private void startSilentAdvertising() {
-        if (isAdvertising || connectionsClient == null) return;
-        isAdvertising = true;
+        if (isAdvertising || advertisingStartInFlight || connectionsClient == null) return;
+        advertisingStartInFlight = true;
         AdvertisingOptions options = new AdvertisingOptions.Builder()
             .setStrategy(Strategy.P2P_CLUSTER)
             .build();
         connectionsClient
             .startAdvertising(localEndpointName, SERVICE_ID, connectionLifecycleCallback, options)
+            .addOnSuccessListener(unused -> {
+                advertisingStartInFlight = false;
+                isAdvertising = true;
+                lastMeshError = "";
+                emitStatusToUi();
+            })
             .addOnFailureListener(e -> {
+                advertisingStartInFlight = false;
                 if (e instanceof ApiException
                     && ((ApiException) e).getStatusCode() == ConnectionsStatusCodes.STATUS_ALREADY_ADVERTISING) {
                     isAdvertising = true;
                 } else {
                     isAdvertising = false;
+                    lastMeshError = "Publicación BLE/Wi-Fi en espera";
                 }
+                emitStatusToUi();
             });
     }
 
     private void startSilentDiscovery() {
-        if (isDiscovering || connectionsClient == null) return;
-        isDiscovering = true;
+        if (isDiscovering || discoveryStartInFlight || connectionsClient == null) return;
+        discoveryStartInFlight = true;
         DiscoveryOptions options = new DiscoveryOptions.Builder()
             .setStrategy(Strategy.P2P_CLUSTER)
             .build();
         connectionsClient
             .startDiscovery(SERVICE_ID, endpointDiscoveryCallback, options)
+            .addOnSuccessListener(unused -> {
+                discoveryStartInFlight = false;
+                isDiscovering = true;
+                lastMeshError = "";
+                emitStatusToUi();
+            })
             .addOnFailureListener(e -> {
+                discoveryStartInFlight = false;
                 if (e instanceof ApiException
                     && ((ApiException) e).getStatusCode() == ConnectionsStatusCodes.STATUS_ALREADY_DISCOVERING) {
                     isDiscovering = true;
                 } else {
                     isDiscovering = false;
+                    lastMeshError = "Escaneo Nearby en espera";
+                }
+                emitStatusToUi();
+            });
+    }
+
+    private void attemptConnectToPeer(String endpointId, DiscoveredPeer peer, long now) {
+        if (connectionsClient == null) return;
+        if (connectedEndpoints.contains(endpointId) || pendingEndpoints.containsKey(endpointId)) {
+            return;
+        }
+        // Deterministic tie-breaker prevents simultaneous bidirectional connection collisions
+        boolean weInitiate = localEndpointName.compareTo(peer.endpointName) < 0;
+        boolean fallbackDue = (now - peer.firstSeenAt) >= TIEBREAK_FALLBACK_MS;
+        if (!weInitiate && !fallbackDue) {
+            return;
+        }
+        if (peer.lastAttemptAt > 0 && (now - peer.lastAttemptAt) < 4_500L) {
+            return;
+        }
+
+        peer.lastAttemptAt = now;
+        pendingEndpoints.put(endpointId, now);
+        connectionsClient
+            .requestConnection(localEndpointName, endpointId, connectionLifecycleCallback)
+            .addOnFailureListener(e -> {
+                pendingEndpoints.remove(endpointId);
+                if (e instanceof ApiException
+                    && ((ApiException) e).getStatusCode() == ConnectionsStatusCodes.STATUS_ALREADY_CONNECTED_TO_ENDPOINT) {
+                    connectedEndpoints.add(endpointId);
+                    emitStatusToUi();
                 }
             });
+    }
+
+    private void retryPendingDiscoveredPeers(long now) {
+        for (Map.Entry<String, DiscoveredPeer> entry : discoveredPeers.entrySet()) {
+            String epId = entry.getKey();
+            if (!connectedEndpoints.contains(epId) && !pendingEndpoints.containsKey(epId)) {
+                attemptConnectToPeer(epId, entry.getValue(), now);
+            }
+        }
     }
 
     private final EndpointDiscoveryCallback endpointDiscoveryCallback = new EndpointDiscoveryCallback() {
         @Override
         public void onEndpointFound(@NonNull String endpointId, @NonNull DiscoveredEndpointInfo info) {
             if (!SERVICE_ID.equals(info.getServiceId())) return;
-            if (connectedEndpoints.contains(endpointId) || !pendingEndpoints.add(endpointId)) {
-                return;
+            long now = System.currentTimeMillis();
+            DiscoveredPeer peer = discoveredPeers.get(endpointId);
+            if (peer == null) {
+                peer = new DiscoveredPeer(info.getEndpointName(), now);
+                discoveredPeers.put(endpointId, peer);
             }
-            if (connectionsClient == null) {
-                pendingEndpoints.remove(endpointId);
-                return;
-            }
-            connectionsClient
-                .requestConnection(localEndpointName, endpointId, connectionLifecycleCallback)
-                .addOnFailureListener(e -> pendingEndpoints.remove(endpointId));
+            attemptConnectToPeer(endpointId, peer, now);
+            emitStatusToUi();
         }
 
         @Override
         public void onEndpointLost(@NonNull String endpointId) {
+            discoveredPeers.remove(endpointId);
             pendingEndpoints.remove(endpointId);
+            emitStatusToUi();
         }
     };
 
@@ -313,6 +516,7 @@ public class MeshForegroundService extends Service {
         @Override
         public void onConnectionInitiated(@NonNull String endpointId, @NonNull ConnectionInfo connectionInfo) {
             if (connectionsClient != null) {
+                pendingEndpoints.put(endpointId, System.currentTimeMillis());
                 connectionsClient.acceptConnection(endpointId, payloadCallback);
             }
         }
@@ -322,8 +526,12 @@ public class MeshForegroundService extends Service {
             pendingEndpoints.remove(endpointId);
             if (result.getStatus().isSuccess()) {
                 connectedEndpoints.add(endpointId);
+                lastMeshError = "";
+                emitStatusToUi();
+                meshExecutor.execute(() -> syncCachedPacketsToNewPeer(endpointId));
             } else {
                 connectedEndpoints.remove(endpointId);
+                emitStatusToUi();
             }
         }
 
@@ -331,6 +539,7 @@ public class MeshForegroundService extends Service {
         public void onDisconnected(@NonNull String endpointId) {
             pendingEndpoints.remove(endpointId);
             connectedEndpoints.remove(endpointId);
+            emitStatusToUi();
         }
     };
 
@@ -388,6 +597,7 @@ public class MeshForegroundService extends Service {
             if (!id.isEmpty()) {
                 seenPackets.putIfAbsent(id, expiresAt);
                 playedPackets.putIfAbsent(id, expiresAt);
+                cachePacketForMesh(id, packetJson, expiresAt);
             }
             sendRawJsonToPeers(packetJson, null);
         } catch (Exception ignored) {
@@ -412,20 +622,58 @@ public class MeshForegroundService extends Service {
                 return;
             }
 
-            // Deliver silently to JS UI if WebView is active
+            // Deliver immediately to JS UI if WebView is active
             MeshBridgePlugin.emitIncomingPacket(json);
 
             // Native background playback even when screen is off or WebView is paused
             processNativePlaybackIfEligible(obj, id, expiresAt);
 
-            // Multi-hop Amber-style mesh relay to other connected peers
+            // Multi-hop true mesh relay to all other connected peers
             int hops = obj.optInt("hops", 1);
             if (hops < MAX_HOPS) {
                 obj.put("hops", hops + 1);
-                sendRawJsonToPeers(obj.toString(), sourceEndpointId);
+                JSONArray path = obj.optJSONArray("relayPath");
+                if (path == null) {
+                    path = new JSONArray();
+                }
+                if (path.length() < MAX_HOPS) {
+                    path.put("Relay-" + localEndpointName.substring(Math.min(3, localEndpointName.length())));
+                    obj.put("relayPath", path);
+                }
+                String relayedJson = obj.toString();
+                cachePacketForMesh(id, relayedJson, expiresAt);
+                sendRawJsonToPeers(relayedJson, sourceEndpointId);
             }
         } catch (Exception ignored) {
             // Ignore malformed incoming packet
+        }
+    }
+
+    private void cachePacketForMesh(String id, String json, long expiresAt) {
+        if (relayCache.size() >= MAX_RELAY_CACHE) {
+            String oldestKey = null;
+            long earliest = Long.MAX_VALUE;
+            for (Map.Entry<String, CachedRelayPacket> entry : relayCache.entrySet()) {
+                if (entry.getValue().expiresAt < earliest) {
+                    earliest = entry.getValue().expiresAt;
+                    oldestKey = entry.getKey();
+                }
+            }
+            if (oldestKey != null) {
+                relayCache.remove(oldestKey);
+            }
+        }
+        relayCache.put(id, new CachedRelayPacket(json, expiresAt));
+    }
+
+    private void syncCachedPacketsToNewPeer(String endpointId) {
+        if (connectionsClient == null || relayCache.isEmpty()) return;
+        long now = System.currentTimeMillis();
+        pruneExpiredMaps(now);
+        for (CachedRelayPacket cached : relayCache.values()) {
+            if (cached.expiresAt > now) {
+                sendRawJsonToSinglePeer(endpointId, cached.json);
+            }
         }
     }
 
@@ -492,9 +740,66 @@ public class MeshForegroundService extends Service {
         }
     }
 
+    private void sendRawJsonToSinglePeer(String endpointId, String json) {
+        if (connectionsClient == null || !connectedEndpoints.contains(endpointId)) {
+            return;
+        }
+        byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length <= MAX_BYTES_PAYLOAD) {
+            connectionsClient.sendPayload(endpointId, Payload.fromBytes(bytes));
+        } else {
+            connectionsClient.sendPayload(endpointId, Payload.fromStream(new ByteArrayInputStream(bytes)));
+        }
+    }
+
+    private void emitStatusToUi() {
+        MeshBridgePlugin.emitMeshStatus(
+            connectedEndpoints.size(),
+            discoveredPeers.size(),
+            isAdvertising,
+            isDiscovering,
+            hasRequiredPermissions(this),
+            isBluetoothEnabled(this),
+            isLocationEnabled(this),
+            lastMeshError
+        );
+    }
+
+    private static boolean isBluetoothEnabled(Context context) {
+        try {
+            BluetoothManager bm = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
+            BluetoothAdapter adapter = bm != null ? bm.getAdapter() : BluetoothAdapter.getDefaultAdapter();
+            return adapter != null && adapter.isEnabled();
+        } catch (Exception ignored) {
+            return true;
+        }
+    }
+
+    private static boolean isLocationEnabled(Context context) {
+        try {
+            LocationManager lm = (LocationManager) context.getSystemService(Context.LOCATION_SERVICE);
+            if (lm == null) return true;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                return lm.isLocationEnabled();
+            }
+            return lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
+                || lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
+        } catch (Exception ignored) {
+            return true;
+        }
+    }
+
     private void pruneExpiredMaps(long now) {
         pruneMap(seenPackets, now);
         pruneMap(playedPackets, now);
+        if (!relayCache.isEmpty()) {
+            Iterator<Map.Entry<String, CachedRelayPacket>> it = relayCache.entrySet().iterator();
+            while (it.hasNext()) {
+                if (it.next().getValue().expiresAt <= now) {
+                    it.remove();
+                }
+            }
+        }
     }
 
     private void pruneMap(ConcurrentHashMap<String, Long> map, long now) {
@@ -515,7 +820,7 @@ public class MeshForegroundService extends Service {
                 "mesh chat",
                 NotificationManager.IMPORTANCE_LOW
             );
-            channel.setDescription("Mantiene el radio walkie-talkie activo en segundo plano");
+            channel.setDescription("Mantiene la malla P2P y el radio activos en segundo plano");
             channel.setSound(null, null);
             channel.enableVibration(false);
             NotificationManager manager = getSystemService(NotificationManager.class);

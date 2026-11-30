@@ -43,6 +43,11 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        if (MeshForegroundService.hasRequiredPermissions(this)) {
+            startMeshServiceSafe(false);
+        } else {
+            MeshForegroundService.emitCurrentStatusSnapshot(this);
+        }
     }
 
     @Override
@@ -53,8 +58,39 @@ public class MainActivity extends BridgeActivity {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == PERMISSIONS_REQUEST_CODE) {
-            MeshForegroundService.restartDiscoveryIfNeeded();
+            if (MeshForegroundService.hasRequiredPermissions(this)) {
+                startMeshServiceSafe(true);
+            } else {
+                MeshForegroundService.emitCurrentStatusSnapshot(this);
+            }
             requestBatteryOptimizationExemptionIfNeeded();
+        }
+    }
+
+    public void ensurePermissionsAndMesh() {
+        if (MeshForegroundService.hasRequiredPermissions(this)) {
+            startMeshServiceSafe(true);
+            MeshForegroundService.forceMeshReconnect();
+        } else {
+            requestMeshPermissions();
+        }
+    }
+
+    private void startMeshServiceSafe(boolean forceRestart) {
+        if (!MeshForegroundService.hasRequiredPermissions(this)) {
+            MeshForegroundService.emitCurrentStatusSnapshot(this);
+            return;
+        }
+        try {
+            Intent serviceIntent = new Intent(this, MeshForegroundService.class);
+            ContextCompat.startForegroundService(this, serviceIntent);
+            if (forceRestart) {
+                MeshForegroundService.forceMeshReconnect();
+            } else {
+                MeshForegroundService.restartDiscoveryIfNeeded();
+            }
+        } catch (Exception ignored) {
+            MeshForegroundService.emitCurrentStatusSnapshot(this);
         }
     }
 
@@ -83,7 +119,7 @@ public class MainActivity extends BridgeActivity {
                 PERMISSIONS_REQUEST_CODE
             );
         } else {
-            MeshForegroundService.restartDiscoveryIfNeeded();
+            startMeshServiceSafe(false);
             requestBatteryOptimizationExemptionIfNeeded();
         }
     }

@@ -29,7 +29,9 @@ public class MeshBridgePlugin extends Plugin {
 
     private static volatile WeakReference<MeshBridgePlugin> activeInstance =
         new WeakReference<>(null);
+    private static volatile JSObject lastStatus = null;
 
+    private NativeGnssTracker gnssTracker;
     private AudioFocusRequest activeAudioFocusRequest;
     private final AudioManager.OnAudioFocusChangeListener legacyFocusListener = focusChange -> {
         // Focus changes handled transparently by WebView / Native player
@@ -54,14 +56,52 @@ public class MeshBridgePlugin extends Plugin {
         plugin.notifyListeners("nativePlaybackState", data);
     }
 
+    public static void emitGnssEvent(String eventName, JSObject data) {
+        if (eventName == null || data == null) return;
+        MeshBridgePlugin plugin = activeInstance.get();
+        if (plugin == null || plugin.getBridge() == null) return;
+        plugin.notifyListeners(eventName, data);
+    }
+
+    public static void emitMeshStatus(
+        int connectedPeers,
+        int discoveredPeers,
+        boolean isAdvertising,
+        boolean isDiscovering,
+        boolean permissionsGranted,
+        boolean bluetoothEnabled,
+        boolean locationEnabled,
+        String lastError
+    ) {
+        JSObject data = new JSObject();
+        data.put("connectedPeers", connectedPeers);
+        data.put("discoveredPeers", discoveredPeers);
+        data.put("isAdvertising", isAdvertising);
+        data.put("isDiscovering", isDiscovering);
+        data.put("permissionsGranted", permissionsGranted);
+        data.put("bluetoothEnabled", bluetoothEnabled);
+        data.put("locationEnabled", locationEnabled);
+        data.put("lastError", lastError != null ? lastError : "");
+        lastStatus = data;
+
+        MeshBridgePlugin plugin = activeInstance.get();
+        if (plugin == null || plugin.getBridge() == null) return;
+        plugin.getBridge().executeOnMainThread(() -> plugin.notifyListeners("meshStatus", data));
+    }
+
     @Override
     public void load() {
         super.load();
         activeInstance = new WeakReference<>(this);
+        gnssTracker = new NativeGnssTracker(getContext());
+        MeshForegroundService.emitCurrentStatusSnapshot(getContext());
     }
 
     @Override
     protected void handleOnDestroy() {
+        if (gnssTracker != null) {
+            gnssTracker.stop();
+        }
         abandonAudioFocusInternal();
         activeInstance = new WeakReference<>(null);
         super.handleOnDestroy();
@@ -70,13 +110,48 @@ public class MeshBridgePlugin extends Plugin {
     @PluginMethod
     public void startForegroundMesh(PluginCall call) {
         Context context = getContext();
+        if (!MeshForegroundService.hasRequiredPermissions(context)) {
+            MeshForegroundService.emitCurrentStatusSnapshot(context);
+            call.resolve();
+            return;
+        }
         try {
             Intent serviceIntent = new Intent(context, MeshForegroundService.class);
             ContextCompat.startForegroundService(context, serviceIntent);
             MeshForegroundService.restartDiscoveryIfNeeded();
             call.resolve();
         } catch (Exception e) {
+            MeshForegroundService.emitCurrentStatusSnapshot(context);
             call.reject("No se pudo iniciar servicio mesh en segundo plano", e);
+        }
+    }
+
+    @PluginMethod
+    public void getMeshStatus(PluginCall call) {
+        MeshForegroundService.emitCurrentStatusSnapshot(getContext());
+        JSObject snapshot = lastStatus;
+        call.resolve(snapshot != null ? snapshot : new JSObject());
+    }
+
+    @PluginMethod
+    public void reconnectNativeMesh(PluginCall call) {
+        Context context = getContext();
+        if (!MeshForegroundService.hasRequiredPermissions(context)) {
+            if (getActivity() instanceof MainActivity) {
+                getActivity().runOnUiThread(() -> ((MainActivity) getActivity()).ensurePermissionsAndMesh());
+            }
+            MeshForegroundService.emitCurrentStatusSnapshot(context);
+            call.resolve();
+            return;
+        }
+        try {
+            Intent serviceIntent = new Intent(context, MeshForegroundService.class);
+            ContextCompat.startForegroundService(context, serviceIntent);
+            MeshForegroundService.forceMeshReconnect();
+            call.resolve();
+        } catch (Exception e) {
+            MeshForegroundService.emitCurrentStatusSnapshot(context);
+            call.reject("No se pudo reconectar la malla P2P", e);
         }
     }
 
@@ -119,6 +194,23 @@ public class MeshBridgePlugin extends Plugin {
     @PluginMethod
     public void stopNativePlayback(PluginCall call) {
         MeshForegroundService.stopNativePlayback();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void startGnssTracking(PluginCall call) {
+        if (gnssTracker == null) {
+            gnssTracker = new NativeGnssTracker(getContext());
+        }
+        gnssTracker.start();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void stopGnssTracking(PluginCall call) {
+        if (gnssTracker != null) {
+            gnssTracker.stop();
+        }
         call.resolve();
     }
 

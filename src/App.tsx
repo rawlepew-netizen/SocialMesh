@@ -1,5 +1,6 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
+  Compass,
   EyeOff,
   Lock,
   LogOut,
@@ -15,6 +16,7 @@ import {BANDS, getBandSpec, type BandId, type PrivateBandConfig} from './lib/ban
 import {getBandCipherCode} from './lib/crypto';
 import {useMeshNetwork} from './hooks/useMeshNetwork';
 import {useOnlineStatus} from './hooks/usePWAInstall';
+import {useTopoNavigation} from './hooks/useTopoNavigation';
 import {isNativeAndroidApp} from './lib/nativeMeshBridge';
 import {PWAInstallButton} from './components/PWAInstallButton';
 import {BandSelector} from './components/BandSelector';
@@ -25,8 +27,9 @@ import {AmberComposerModal} from './components/AmberComposerModal';
 import {SporeBluetoothPanel} from './components/SporeBluetoothPanel';
 import {IdentityPanel} from './components/IdentityPanel';
 import {PrivateBandModal} from './components/PrivateBandModal';
+import {TopoMapPanel} from './components/TopoMapPanel';
 
-type MobileTab = 'radio' | 'bandas' | 'esporas' | 'identidad';
+type MobileTab = 'radio' | 'mapa' | 'bandas' | 'esporas' | 'identidad';
 
 function getInitialBandFromUrl(): BandId {
   if (typeof window === 'undefined') return 'public';
@@ -59,9 +62,12 @@ export default function App() {
     leaveAndForgetPrivateBand,
     isRadioOffline,
     setIsRadioOffline,
+    enableRadioOnline,
     isVibrationOnly,
     setIsVibrationOnly,
     connectionState,
+    nativeMeshStatus,
+    reconnectMesh,
     decodedMessages,
     activePush,
     dismissActivePush,
@@ -77,6 +83,8 @@ export default function App() {
 
   const activeBand = getBandSpec(bandId, privateBands);
   const activePrivateConfig = privateBands.find((p) => p.bandId === bandId) ?? null;
+
+  const topo = useTopoNavigation(mobileTab === 'mapa');
 
   const setSuppressFocusShield = useCallback((suppress: boolean) => {
     suppressShieldRef.current = suppress;
@@ -218,9 +226,20 @@ export default function App() {
             <button
               type="button"
               onClick={() => scrollToSection('radio')}
-              className="hover:text-[#F2F4F2] transition-colors whitespace-nowrap shrink-0"
+              className={`hover:text-[#F2F4F2] transition-colors whitespace-nowrap shrink-0 ${
+                mobileTab !== 'mapa' ? 'text-[#F2F4F2]' : ''
+              }`}
             >
               Radio
+            </button>
+            <button
+              type="button"
+              onClick={() => scrollToSection('mapa')}
+              className={`hover:text-[#F2F4F2] transition-colors whitespace-nowrap shrink-0 ${
+                mobileTab === 'mapa' ? 'text-amber-400' : ''
+              }`}
+            >
+              Mapa Topo
             </button>
             <button
               type="button"
@@ -260,11 +279,12 @@ export default function App() {
       </header>
 
       {/* Mobile Compact Segmented Switcher (keeps sticky + header under 15% cap) */}
-      <div className="lg:hidden border-b border-[#222924] bg-[#111412] px-3 py-1.5">
-        <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#0C0E0D] border border-[#222924]">
+      <div className="lg:hidden border-b border-[#222924] bg-[#111412] px-2 py-1.5">
+        <div className="grid grid-cols-5 gap-1 p-1 rounded-xl bg-[#0C0E0D] border border-[#222924]">
           {(
             [
               {id: 'radio', label: 'Radio', Icon: Radio},
+              {id: 'mapa', label: 'Mapa', Icon: Compass},
               {id: 'bandas', label: 'Bandas', Icon: Lock},
               {id: 'esporas', label: 'Esporas', Icon: Sprout},
               {id: 'identidad', label: 'Red', Icon: Users},
@@ -344,95 +364,159 @@ export default function App() {
             </div>
           </div>
 
-          {/* Center Column: Primary Walkie-Talkie Transceiver & Ephemeral Mesh Chat */}
+          {/* Center Column: Primary Walkie-Talkie Transceiver OR Offline Topo GNSS Map */}
           <div
-            id="panel-radio"
+            id={mobileTab === 'mapa' ? 'panel-mapa' : 'panel-radio'}
             className={`lg:col-span-6 ${
-              mobileTab === 'radio' ? 'block' : 'hidden lg:block'
+              mobileTab === 'radio' || mobileTab === 'mapa' ? 'block' : 'hidden lg:block'
             }`}
           >
-            <section className="rounded-2xl border border-[#242B26] bg-[#131614] overflow-hidden flex flex-col">
-              {/* Transceiver Frequency & Mesh Link Header */}
-              <div className="px-4 py-3 border-b border-[#222924] bg-[#151917] flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    {activeBand.encrypted ? (
-                      <Lock className="w-4 h-4 text-emerald-400 shrink-0" />
-                    ) : (
-                      <Unlock className="w-4 h-4 text-amber-400 shrink-0" />
-                    )}
-                    <h1 className="font-display text-lg font-bold tracking-wide uppercase text-[#F2F4F2] truncate">
-                      {activeBand.name} · {activeBand.codename}
-                    </h1>
-                  </div>
-                  <div className="mt-0.5 text-xs font-mono tabular-nums text-[#949E97] truncate">
-                    {activeBand.frequency} · {getBandCipherCode(bandId, privateBands)} ·{' '}
-                    {activeBand.isPrivate
-                      ? 'Solo caché local'
-                      : activeBand.encrypted
-                        ? 'Cifrado por banda'
-                        : 'Pública abierta'}
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  {activePrivateConfig && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => openSharePrivateQr(activePrivateConfig)}
-                        className="min-h-[36px] px-2.5 rounded-lg border border-amber-500/40 bg-amber-500/12 text-amber-300 text-xs font-medium flex items-center gap-1.5 hover:bg-amber-500/20"
-                      >
-                        <QrCode className="w-3.5 h-3.5" />
-                        <span>QR Privado</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => leaveAndForgetPrivateBand(activePrivateConfig.bandId)}
-                        title="Salir y borrar banda de caché"
-                        aria-label="Salir y borrar banda de caché"
-                        className="min-h-[36px] px-2.5 rounded-lg border border-red-500/40 bg-red-500/10 text-red-300 text-xs font-medium flex items-center gap-1 hover:bg-red-500/20"
-                      >
-                        <LogOut className="w-3.5 h-3.5" />
-                        <span>Salir</span>
-                      </button>
-                    </>
-                  )}
-                  <div className="text-right">
-                    <div className="text-xs font-mono tabular-nums text-[#C4CCC6]">
-                      {isRadioOffline
-                        ? 'Nodo Pasivo'
-                        : connectionState === 'connected'
-                          ? 'Mesh Sigiloso'
-                          : 'Sincronizando...'}
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Live Ephemeral Group Mesh Feed */}
-              <EphemeralFeed
-                band={activeBand}
-                messages={decodedMessages}
-                selfDeviceId={deviceId}
-                playingPacketId={playingPacketId}
-                isVibrationOnly={isVibrationOnly}
-              />
-
-              {/* Zello-Style Big PTT Transceiver Deck */}
-              <WalkieTalkieDeck
-                band={activeBand}
+            {mobileTab === 'mapa' ? (
+              <TopoMapPanel
+                topo={topo}
+                activeBandId={bandId}
+                privateBands={privateBands}
                 isRadioOffline={isRadioOffline}
-                isVibrationOnly={isVibrationOnly}
-                onToggleOffline={() => setIsRadioOffline((v) => !v)}
-                onToggleVibrationOnly={() => setIsVibrationOnly((v) => !v)}
-                onSendVoice={handleSendVoice}
-                onSendPhoto={handleSendPhoto}
-                onOpenAmberComposer={() => setAmberModalOpen(true)}
-                onWipeFeed={wipeLocalEphemeralFeed}
+                onEnableRadio={enableRadioOnline}
+                onShareWaypointOverMesh={async (wp, targetBandId) => {
+                  const altPart = typeof wp.alt === 'number' ? ` · ${Math.round(wp.alt)} m` : '';
+                  return sendPacket(
+                    'amber',
+                    {
+                      text: `Waypoint ${wp.name}: ${wp.lat.toFixed(5)}, ${wp.lon.toFixed(5)}${altPart}`,
+                      waypoint: {
+                        name: wp.name,
+                        lat: wp.lat,
+                        lon: wp.lon,
+                        alt: wp.alt,
+                        icon: wp.icon,
+                        accuracy: wp.accuracy,
+                      },
+                    },
+                    60,
+                    undefined,
+                    targetBandId
+                  );
+                }}
                 onSuppressFocusShield={setSuppressFocusShield}
               />
-            </section>
+            ) : (
+              <section className="rounded-2xl border border-[#242B26] bg-[#131614] overflow-hidden flex flex-col">
+                {/* Transceiver Frequency & Mesh Link Header */}
+                <div className="px-4 py-3 border-b border-[#222924] bg-[#151917] flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      {activeBand.encrypted ? (
+                        <Lock className="w-4 h-4 text-emerald-400 shrink-0" />
+                      ) : (
+                        <Unlock className="w-4 h-4 text-amber-400 shrink-0" />
+                      )}
+                      <h1 className="font-display text-lg font-bold tracking-wide uppercase text-[#F2F4F2] truncate">
+                        {activeBand.name} · {activeBand.codename}
+                      </h1>
+                    </div>
+                    <div className="mt-0.5 text-xs font-mono tabular-nums text-[#949E97] truncate">
+                      {activeBand.frequency} · {getBandCipherCode(bandId, privateBands)} ·{' '}
+                      {activeBand.isPrivate
+                        ? 'Solo caché local'
+                        : activeBand.encrypted
+                          ? 'Cifrado por banda'
+                          : 'Pública abierta'}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    {activePrivateConfig && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => openSharePrivateQr(activePrivateConfig)}
+                          className="min-h-[36px] px-2.5 rounded-lg border border-amber-500/40 bg-amber-500/12 text-amber-300 text-xs font-medium flex items-center gap-1.5 hover:bg-amber-500/20"
+                        >
+                          <QrCode className="w-3.5 h-3.5" />
+                          <span>QR Privado</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => leaveAndForgetPrivateBand(activePrivateConfig.bandId)}
+                          title="Salir y borrar banda de caché"
+                          aria-label="Salir y borrar banda de caché"
+                          className="min-h-[36px] px-2.5 rounded-lg border border-red-500/40 bg-red-500/10 text-red-300 text-xs font-medium flex items-center gap-1 hover:bg-red-500/20"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                          <span>Salir</span>
+                        </button>
+                      </>
+                    )}
+                    {isRadioOffline ? (
+                      <div className="text-right">
+                        <div className="text-xs font-mono tabular-nums text-[#C4CCC6]">
+                          Nodo Pasivo
+                        </div>
+                      </div>
+                    ) : isNativeAndroid && nativeMeshStatus ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void reconnectMesh();
+                        }}
+                        title="Toca para reintentar enlace P2P de la malla"
+                        className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-mono tabular-nums transition-colors ${
+                          !nativeMeshStatus.permissionsGranted ||
+                          !nativeMeshStatus.bluetoothEnabled ||
+                          !nativeMeshStatus.locationEnabled
+                            ? 'border-amber-500/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
+                            : nativeMeshStatus.connectedPeers > 0
+                              ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/20'
+                              : 'border-[#2D3630] bg-[#1A201C] text-amber-300 hover:border-amber-500/40'
+                        }`}
+                      >
+                        {!nativeMeshStatus.permissionsGranted
+                          ? 'Activar Permisos Malla'
+                          : !nativeMeshStatus.bluetoothEnabled
+                            ? 'Bluetooth Apagado'
+                            : !nativeMeshStatus.locationEnabled
+                              ? 'Activa Ubicación'
+                              : nativeMeshStatus.connectedPeers > 0
+                                ? `Malla P2P: ${nativeMeshStatus.connectedPeers} ${
+                                    nativeMeshStatus.connectedPeers === 1 ? 'nodo' : 'nodos'
+                                  }`
+                                : '0 nodos · Buscando'}
+                      </button>
+                    ) : (
+                      <div className="text-right">
+                        <div className="text-xs font-mono tabular-nums text-[#C4CCC6]">
+                          {connectionState === 'connected' ? 'Mesh Sigiloso' : 'Sincronizando...'}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Live Ephemeral Group Mesh Feed */}
+                <EphemeralFeed
+                  band={activeBand}
+                  messages={decodedMessages}
+                  selfDeviceId={deviceId}
+                  playingPacketId={playingPacketId}
+                  isVibrationOnly={isVibrationOnly}
+                />
+
+                {/* Zello-Style Big PTT Transceiver Deck */}
+                <WalkieTalkieDeck
+                  band={activeBand}
+                  isRadioOffline={isRadioOffline}
+                  isVibrationOnly={isVibrationOnly}
+                  onToggleOffline={() => setIsRadioOffline((v) => !v)}
+                  onToggleVibrationOnly={() => setIsVibrationOnly((v) => !v)}
+                  onSendVoice={handleSendVoice}
+                  onSendPhoto={handleSendPhoto}
+                  onOpenAmberComposer={() => setAmberModalOpen(true)}
+                  onWipeFeed={wipeLocalEphemeralFeed}
+                  onSuppressFocusShield={setSuppressFocusShield}
+                />
+              </section>
+            )}
           </div>
 
           {/* Mobile-Only Identity & Network Settings Tab */}
@@ -500,7 +584,25 @@ export default function App() {
       <EphemeralPushOverlay
         push={activePush}
         selfCallsign={callsign}
+        bandName={
+          activePush
+            ? getBandSpec(activePush.packet.bandId, privateBands).name
+            : activeBand.name
+        }
+        currentFix={topo.fix}
         onDismiss={dismissActivePush}
+        onSaveWaypoint={(wp) => topo.saveWaypoint(wp)}
+        onSaveAndFollowWaypoint={(wp) => {
+          const res = topo.saveAndFollowWaypoint(wp);
+          if (res.ok) {
+            setMobileTab('mapa');
+          }
+          return res;
+        }}
+        onFollowOnlyWaypoint={(wp) => {
+          topo.followTransientWaypoint(wp);
+          setMobileTab('mapa');
+        }}
       />
     </div>
   );
