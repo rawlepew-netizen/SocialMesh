@@ -506,10 +506,25 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
     };
 
     const unsubscribeNativeStatus = subscribeNativeMeshStatus(applyNativeStatus);
+    let nativeScanTimer: ReturnType<typeof setInterval> | null = null;
     if (isNative) {
       void requestNativeMeshStatus().then((snap) => {
         if (snap) applyNativeStatus(snap);
       });
+      nativeScanTimer = setInterval(() => {
+        if (disposed || isOfflineRef.current) return;
+        void requestNativeMeshStatus().then((snap) => {
+          if (disposed) return;
+          if (snap) {
+            applyNativeStatus(snap);
+            if (snap.permissionsGranted && snap.bluetoothEnabled && snap.locationEnabled && snap.connectedPeers === 0 && !snap.isDiscovering) {
+              void ensureNativeMeshForegroundService();
+            }
+          } else {
+            void ensureNativeMeshForegroundService();
+          }
+        });
+      }, 5000);
     }
 
     const unsubscribeNative = subscribeNativeMeshPackets((packet) => {
@@ -667,6 +682,7 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
 
     return () => {
       disposed = true;
+      if (nativeScanTimer) clearInterval(nativeScanTimer);
       unsubscribeNativeStatus();
       unsubscribeNative();
       unsubscribeNativePlayback();

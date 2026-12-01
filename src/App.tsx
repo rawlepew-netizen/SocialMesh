@@ -448,48 +448,58 @@ export default function App() {
                         </button>
                       </>
                     )}
-                    {isRadioOffline ? (
-                      <div className="text-right">
-                        <div className="text-xs font-mono tabular-nums text-[#C4CCC6]">
-                          Nodo Pasivo
-                        </div>
-                      </div>
-                    ) : isNativeAndroid && nativeMeshStatus ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void reconnectMesh();
-                        }}
-                        title="Toca para reintentar enlace P2P de la malla"
-                        className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-mono tabular-nums transition-colors ${
-                          !nativeMeshStatus.permissionsGranted ||
-                          !nativeMeshStatus.bluetoothEnabled ||
-                          !nativeMeshStatus.locationEnabled
-                            ? 'border-amber-500/50 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
-                            : nativeMeshStatus.connectedPeers > 0
-                              ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/20'
-                              : 'border-[#2D3630] bg-[#1A201C] text-amber-300 hover:border-amber-500/40'
-                        }`}
-                      >
-                        {!nativeMeshStatus.permissionsGranted
-                          ? 'Activar Permisos Malla'
-                          : !nativeMeshStatus.bluetoothEnabled
-                            ? 'Bluetooth Apagado'
-                            : !nativeMeshStatus.locationEnabled
-                              ? 'Activa Ubicación'
-                              : nativeMeshStatus.connectedPeers > 0
-                                ? `Malla P2P: ${nativeMeshStatus.connectedPeers} ${
-                                    nativeMeshStatus.connectedPeers === 1 ? 'nodo' : 'nodos'
-                                  }`
-                                : '0 nodos · Buscando'}
-                      </button>
-                    ) : (
-                      <div className="text-right">
-                        <div className="text-xs font-mono tabular-nums text-[#C4CCC6]">
-                          {connectionState === 'connected' ? 'Mesh Sigiloso' : 'Sincronizando...'}
-                        </div>
-                      </div>
-                    )}
+                    {(() => {
+                      let statusTone =
+                        'border-[#262E29] bg-[#141816] text-[#6B756E] hover:border-[#343E37]';
+
+                      if (!isRadioOffline) {
+                        if (isNativeAndroid) {
+                          if (!nativeMeshStatus) {
+                            statusTone =
+                              'border-amber-500/45 bg-amber-500/12 text-amber-400 hover:bg-amber-500/20';
+                          } else if (
+                            !nativeMeshStatus.permissionsGranted ||
+                            !nativeMeshStatus.bluetoothEnabled ||
+                            !nativeMeshStatus.locationEnabled ||
+                            (nativeMeshStatus.connectedPeers === 0 &&
+                              nativeMeshStatus.discoveredPeers === 0)
+                          ) {
+                            statusTone =
+                              'border-red-500/45 bg-red-500/12 text-red-400 hover:bg-red-500/20';
+                          } else if (nativeMeshStatus.connectedPeers > 0) {
+                            statusTone =
+                              'border-emerald-500/45 bg-emerald-500/12 text-emerald-400 hover:bg-emerald-500/20';
+                          } else {
+                            statusTone =
+                              'border-amber-500/45 bg-amber-500/12 text-amber-400 hover:bg-amber-500/20';
+                          }
+                        } else if (connectionState === 'connected') {
+                          statusTone =
+                            'border-emerald-500/45 bg-emerald-500/12 text-emerald-400 hover:bg-emerald-500/20';
+                        } else if (connectionState === 'connecting') {
+                          statusTone =
+                            'border-amber-500/45 bg-amber-500/12 text-amber-400 hover:bg-amber-500/20';
+                        } else {
+                          statusTone =
+                            'border-red-500/45 bg-red-500/12 text-red-400 hover:bg-red-500/20';
+                        }
+                      }
+
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isNativeAndroid && !isRadioOffline) {
+                              void reconnectMesh();
+                            }
+                          }}
+                          aria-label="Estado de enlace"
+                          className={`w-9 h-9 rounded-lg border flex items-center justify-center transition-colors shrink-0 ${statusTone}`}
+                        >
+                          <Radio className="w-4 h-4" />
+                        </button>
+                      );
+                    })()}
                   </div>
                 </div>
 

@@ -66,9 +66,9 @@ public class MeshForegroundService extends Service {
     private static final int MAX_BYTES_PAYLOAD = 30_000;
     private static final int MAX_STREAM_BYTES = 2 * 1024 * 1024;
     private static final int MAX_RELAY_CACHE = 24;
-    private static final long WATCHDOG_INTERVAL_MS = 6_500L;
+    private static final long WATCHDOG_INTERVAL_MS = 5_000L;
     private static final long PENDING_TIMEOUT_MS = 10_000L;
-    private static final long TIEBREAK_FALLBACK_MS = 5_500L;
+    private static final long TIEBREAK_FALLBACK_MS = 3_500L;
 
     private static volatile WeakReference<MeshForegroundService> activeService =
         new WeakReference<>(null);
@@ -239,6 +239,13 @@ public class MeshForegroundService extends Service {
             if (hasRequiredPermissions(MeshForegroundService.this)) {
                 startMeshEnginesIfPermitted(false);
                 retryPendingDiscoveredPeers(now);
+                if (connectedEndpoints.isEmpty()
+                    && discoveredPeers.isEmpty()
+                    && pendingEndpoints.isEmpty()
+                    && isBluetoothEnabled(MeshForegroundService.this)
+                    && isLocationEnabled(MeshForegroundService.this)) {
+                    refreshDiscoveryCycle();
+                }
             }
             emitStatusToUi();
             mainHandler.postDelayed(this, WATCHDOG_INTERVAL_MS);
@@ -368,7 +375,18 @@ public class MeshForegroundService extends Service {
         discoveryStartInFlight = false;
         pendingEndpoints.clear();
         lastMeshError = "";
-        mainHandler.postDelayed(() -> startMeshEnginesIfPermitted(true), 350L);
+        mainHandler.postDelayed(() -> startMeshEnginesIfPermitted(true), 250L);
+    }
+
+    private void refreshDiscoveryCycle() {
+        if (connectionsClient == null || discoveryStartInFlight) return;
+        try {
+            connectionsClient.stopDiscovery();
+        } catch (Exception ignored) {
+            // Ignore stop errors
+        }
+        isDiscovering = false;
+        mainHandler.postDelayed(this::startSilentDiscovery, 180L);
     }
 
     private void startMeshEnginesIfPermitted(boolean force) {
@@ -463,7 +481,7 @@ public class MeshForegroundService extends Service {
         if (!weInitiate && !fallbackDue) {
             return;
         }
-        if (peer.lastAttemptAt > 0 && (now - peer.lastAttemptAt) < 4_500L) {
+        if (peer.lastAttemptAt > 0 && (now - peer.lastAttemptAt) < 3_500L) {
             return;
         }
 
