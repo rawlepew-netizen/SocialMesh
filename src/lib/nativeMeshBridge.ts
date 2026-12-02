@@ -15,6 +15,13 @@ interface MeshBridgePlugin {
   }): Promise<void>;
   playNativeVoiceClip(options: {packetId: string; base64: string}): Promise<void>;
   stopNativePlayback(): Promise<void>;
+  captureNativePhoto(): Promise<{
+    ok: boolean;
+    base64?: string;
+    mimeType?: string;
+    cancelled?: boolean;
+    error?: string;
+  }>;
   requestRadioAudioFocus(): Promise<void>;
   abandonRadioAudioFocus(): Promise<void>;
   shareApkSpore(): Promise<{ok: boolean; error?: string}>;
@@ -29,6 +36,14 @@ interface MeshBridgePlugin {
   addListener(
     eventName: 'nativePlaybackState',
     listenerFunc: (data: {packetId?: string; playing?: boolean}) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'hardwarePtt',
+    listenerFunc: (data: {pressed?: boolean}) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'meshAck',
+    listenerFunc: (data: {packetId?: string}) => void
   ): Promise<PluginListenerHandle>;
 }
 
@@ -282,5 +297,97 @@ export async function shareInstalledApkViaNativeBridge(): Promise<{
   } catch {
     return {handled: false, ok: false};
   }
+}
+
+export async function captureNativePhotoViaBridge(): Promise<{
+  handled: boolean;
+  ok: boolean;
+  base64?: string;
+  mimeType?: string;
+  cancelled?: boolean;
+  error?: string;
+}> {
+  if (!MeshBridge) {
+    return {handled: false, ok: false};
+  }
+  try {
+    const res = await MeshBridge.captureNativePhoto();
+    return {
+      handled: true,
+      ok: Boolean(res?.ok),
+      base64: res?.base64,
+      mimeType: res?.mimeType,
+      cancelled: Boolean(res?.cancelled),
+      error: res?.error,
+    };
+  } catch (err) {
+    return {
+      handled: false,
+      ok: false,
+      error: err instanceof Error ? err.message : 'Native camera error',
+    };
+  }
+}
+
+export function subscribeNativeHardwarePtt(
+  onPtt: (pressed: boolean) => void
+): () => void {
+  if (!MeshBridge) return () => {};
+
+  let handle: PluginListenerHandle | null = null;
+  let cancelled = false;
+
+  MeshBridge.addListener('hardwarePtt', (data) => {
+    if (typeof data?.pressed === 'boolean') {
+      onPtt(data.pressed);
+    }
+  })
+    .then((h) => {
+      if (cancelled) {
+        void h.remove();
+      } else {
+        handle = h;
+      }
+    })
+    .catch(() => {});
+
+  return () => {
+    cancelled = true;
+    if (handle) {
+      void handle.remove();
+      handle = null;
+    }
+  };
+}
+
+export function subscribeNativePacketAck(
+  onAck: (packetId: string) => void
+): () => void {
+  if (!MeshBridge) return () => {};
+
+  let handle: PluginListenerHandle | null = null;
+  let cancelled = false;
+
+  MeshBridge.addListener('meshAck', (data) => {
+    if (data?.packetId) {
+      onAck(data.packetId);
+    }
+  })
+    .then((h) => {
+      if (cancelled) {
+        void h.remove();
+      } else {
+        handle = h;
+      }
+    })
+    .catch(() => {});
+
+  return () => {
+    cancelled = true;
+    if (handle) {
+      void handle.remove();
+      handle = null;
+    }
+  };
 }
 

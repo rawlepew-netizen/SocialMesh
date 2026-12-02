@@ -68,6 +68,7 @@ export default function App() {
     activePush,
     dismissActivePush,
     playingPacketId,
+    ackedPacketIds,
     audioAutoplayBlocked,
     unlockSpeaker,
     renameFeedback,
@@ -452,6 +453,7 @@ export default function App() {
                   messages={decodedMessages}
                   selfDeviceId={deviceId}
                   playingPacketId={playingPacketId}
+                  ackedPacketIds={ackedPacketIds}
                   isVibrationOnly={isVibrationOnly}
                 />
 

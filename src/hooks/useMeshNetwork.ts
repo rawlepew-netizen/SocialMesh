@@ -33,6 +33,7 @@ import {
   stopNativeAudioPlayback,
   subscribeNativeMeshPackets,
   subscribeNativeMeshStatus,
+  subscribeNativePacketAck,
   subscribeNativePlaybackState,
   syncNativeRadioState,
   type NativeMeshStatus,
@@ -106,6 +107,7 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
   const [decodedMessages, setDecodedMessages] = useState<DecodedMessage[]>([]);
   const [activePush, setActivePush] = useState<DecodedMessage | null>(null);
   const [playingPacketId, setPlayingPacketId] = useState<string | null>(null);
+  const [ackedPacketIds, setAckedPacketIds] = useState<Set<string>>(() => new Set());
   const [audioAutoplayBlocked, setAudioAutoplayBlocked] = useState(false);
   const [renameFeedback, setRenameFeedback] = useState<{ok: boolean; message: string} | null>(null);
 
@@ -199,6 +201,12 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
 
   const wipePacketById = useCallback((packetId: string) => {
     setRawPackets((prev) => prev.filter((p) => p.id !== packetId));
+    setAckedPacketIds((prev) => {
+      if (!prev.has(packetId)) return prev;
+      const next = new Set(prev);
+      next.delete(packetId);
+      return next;
+    });
   }, []);
 
   const enqueuePushOverlay = useCallback((msg: DecodedMessage) => {
@@ -507,6 +515,16 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
       }
     });
 
+    const unsubscribeNativeAck = subscribeNativePacketAck((packetId) => {
+      if (disposed) return;
+      setAckedPacketIds((prev) => {
+        if (prev.has(packetId)) return prev;
+        const next = new Set(prev);
+        next.add(packetId);
+        return next;
+      });
+    });
+
     if (typeof BroadcastChannel !== 'undefined') {
       const bc = new BroadcastChannel('mesh-chat-local-bus');
       bcRef.current = bc;
@@ -650,6 +668,7 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
       unsubscribeNativeStatus();
       unsubscribeNative();
       unsubscribeNativePlayback();
+      unsubscribeNativeAck();
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         wsRef.current.close();
@@ -795,6 +814,7 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
     activePush,
     dismissActivePush,
     playingPacketId,
+    ackedPacketIds,
     audioAutoplayBlocked,
     unlockSpeaker,
     renameFeedback,

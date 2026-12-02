@@ -1,5 +1,5 @@
 import React from 'react';
-import {Check, Lock, Radio, Volume2} from 'lucide-react';
+import {Check, CheckCheck, Lock, Radio, Volume2} from 'lucide-react';
 import type {DecodedMessage} from '../hooks/useMeshNetwork';
 import type {BandSpec} from '../lib/bands';
 
@@ -8,6 +8,7 @@ interface EphemeralFeedProps {
   messages: DecodedMessage[];
   selfDeviceId: string;
   playingPacketId: string | null;
+  ackedPacketIds: Set<string>;
   isVibrationOnly: boolean;
 }
 
@@ -25,6 +26,7 @@ export const EphemeralFeed: React.FC<EphemeralFeedProps> = ({
   messages,
   selfDeviceId,
   playingPacketId,
+  ackedPacketIds,
   isVibrationOnly,
 }) => {
   const voiceMessages = messages.filter((m) => m.packet.kind === 'voice');
@@ -61,6 +63,7 @@ export const EphemeralFeed: React.FC<EphemeralFeedProps> = ({
         const {packet} = msg;
         const isSelf = packet.senderDeviceId === selfDeviceId;
         const isPlaying = playingPacketId === packet.id;
+        const isAcked = isSelf && ackedPacketIds.has(packet.id);
 
         return (
           <article
@@ -84,7 +87,11 @@ export const EphemeralFeed: React.FC<EphemeralFeedProps> = ({
                 {isPlaying ? (
                   <Volume2 className="w-4 h-4" />
                 ) : isSelf ? (
-                  <Check className="w-4 h-4 text-emerald-400" />
+                  isAcked ? (
+                    <CheckCheck className="w-4 h-4 text-emerald-400" />
+                  ) : (
+                    <Check className="w-4 h-4 text-[#949E97]" />
+                  )
                 ) : (
                   <Radio className="w-4 h-4 text-amber-400" />
                 )}
@@ -99,7 +106,9 @@ export const EphemeralFeed: React.FC<EphemeralFeedProps> = ({
                 </div>
                 <div className="text-[11px] font-mono tabular-nums text-[#848F87] truncate">
                   {isSelf
-                    ? `Enviado (${formatDuration(packet.durationMs)}) · Solo 1 uso`
+                    ? isAcked
+                      ? `Confirmado en malla (${formatDuration(packet.durationMs)})`
+                      : `Enviado (${formatDuration(packet.durationMs)}) · Solo 1 uso`
                     : isPlaying
                       ? `Reproduciendo en vivo (${formatDuration(packet.durationMs)})`
                       : isVibrationOnly

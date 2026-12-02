@@ -10,9 +10,11 @@ import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.location.LocationManager;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -57,6 +59,8 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.PriorityBlockingQueue;
+import java.util.concurrent.atomic.AtomicLong;
 
 public class MeshForegroundService extends Service {
     private static final String CHANNEL_ID = "mesh_chat_relay_channel";
@@ -67,8 +71,14 @@ public class MeshForegroundService extends Service {
     private static final int MAX_STREAM_BYTES = 2 * 1024 * 1024;
     private static final int MAX_RELAY_CACHE = 24;
     private static final long WATCHDOG_INTERVAL_MS = 6_000L;
+    private static final long LOW_BATT_SCAN_INTERVAL_MS = 15_000L;
+    private static final long LOW_BATT_CONNECTED_INTERVAL_MS = 18_000L;
     private static final long PENDING_TIMEOUT_MS = 10_000L;
     private static final long TIEBREAK_FALLBACK_MS = 3_500L;
+
+    private static final int PRIO_AMBER_ACK = 0;
+    private static final int PRIO_VOICE = 1;
+    private static final int PRIO_PHOTO = 2;
 
     private static volatile WeakReference<MeshForegroundService> activeService =
         new WeakReference<>(null);
@@ -87,17 +97,44 @@ public class MeshForegroundService extends Service {
     private final ConcurrentHashMap<String, DiscoveredPeer> discoveredPeers = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Long> seenPackets = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Long> playedPackets = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Long> ackedPackets = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, CachedRelayPacket> relayCache = new ConcurrentHashMap<>();
+    private final PriorityBlockingQueue<OutgoingMeshTask> outgoingQueue = new PriorityBlockingQueue<>();
+    private final AtomicLong outgoingSequence = new AtomicLong(0);
 
     private PowerManager.WakeLock wakeLock;
     private ConnectionsClient connectionsClient;
     private NativeRadioAudioPlayer audioPlayer;
+    private Thread dispatchThread;
     private String localEndpointName;
+    private volatile boolean running = true;
     private volatile boolean isAdvertising = false;
     private volatile boolean isDiscovering = false;
     private volatile boolean advertisingStartInFlight = false;
     private volatile boolean discoveryStartInFlight = false;
     private volatile String lastMeshError = "";
+
+    private static final class OutgoingMeshTask implements Comparable<OutgoingMeshTask> {
+        final int priority;
+        final long seq;
+        final String json;
+        final String singleTargetEndpointId;
+        final String excludeEndpointId;
+
+        OutgoingMeshTask(int priority, long seq, String json, String singleTargetEndpointId, String excludeEndpointId) {
+            this.priority = priority;
+            this.seq = seq;
+            this.json = json;
+            this.singleTargetEndpointId = singleTargetEndpointId;
+            this.excludeEndpointId = excludeEndpointId;
+        }
+
+        @Override
+        public int compareTo(@NonNull OutgoingMeshTask other) {
+            int p = Integer.compare(this.priority, other.priority);
+            return p != 0 ? p : Long.compare(this.seq, other.seq);
+        }
+    }
 
     private static final class DiscoveredPeer {
         final String endpointName;
@@ -113,10 +150,12 @@ public class MeshForegroundService extends Service {
 
     private static final class CachedRelayPacket {
         final String json;
+        final int priority;
         final long expiresAt;
 
-        CachedRelayPacket(String json, long expiresAt) {
+        CachedRelayPacket(String json, int priority, long expiresAt) {
             this.json = json;
+            this.priority = priority;
             this.expiresAt = expiresAt;
         }
     }
@@ -169,6 +208,10 @@ public class MeshForegroundService extends Service {
         if (service != null) {
             service.meshExecutor.execute(() -> service.handleLocalOutgoingJson(packetJson));
         }
+    }
+
+    public static boolean isRadioOnline() {
+        return !radioOffline;
     }
 
     public static void updateRadioState(
@@ -236,6 +279,7 @@ public class MeshForegroundService extends Service {
                 }
             }
 
+            boolean lowBatteryMode = isLowBatteryOrPowerSave();
             if (hasRequiredPermissions(MeshForegroundService.this)) {
                 startMeshEnginesIfPermitted(false);
                 retryPendingDiscoveredPeers(now);
@@ -248,7 +292,13 @@ public class MeshForegroundService extends Service {
                 }
             }
             emitStatusToUi();
-            mainHandler.postDelayed(this, WATCHDOG_INTERVAL_MS);
+            long nextDelay = WATCHDOG_INTERVAL_MS;
+            if (lowBatteryMode) {
+                nextDelay = connectedEndpoints.isEmpty()
+                    ? LOW_BATT_SCAN_INTERVAL_MS
+                    : LOW_BATT_CONNECTED_INTERVAL_MS;
+            }
+            mainHandler.postDelayed(this, nextDelay);
         }
     };
 
@@ -260,6 +310,7 @@ public class MeshForegroundService extends Service {
         connectionsClient = Nearby.getConnectionsClient(this);
         audioPlayer = new NativeRadioAudioPlayer(this);
         createNotificationChannel();
+        startPriorityDispatchThread();
 
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         if (pm != null) {
@@ -324,8 +375,14 @@ public class MeshForegroundService extends Service {
 
     @Override
     public void onDestroy() {
+        running = false;
         activeService = new WeakReference<>(null);
         mainHandler.removeCallbacks(watchdogRunnable);
+        if (dispatchThread != null) {
+            dispatchThread.interrupt();
+            dispatchThread = null;
+        }
+        outgoingQueue.clear();
         isAdvertising = false;
         isDiscovering = false;
         advertisingStartInFlight = false;
@@ -335,6 +392,7 @@ public class MeshForegroundService extends Service {
         discoveredPeers.clear();
         seenPackets.clear();
         playedPackets.clear();
+        ackedPackets.clear();
         relayCache.clear();
         if (audioPlayer != null) {
             audioPlayer.shutdown();
@@ -605,19 +663,68 @@ public class MeshForegroundService extends Service {
         }
     }
 
+    private void startPriorityDispatchThread() {
+        dispatchThread = new Thread(() -> {
+            while (running && !Thread.currentThread().isInterrupted()) {
+                try {
+                    OutgoingMeshTask task = outgoingQueue.take();
+                    if (task.singleTargetEndpointId != null) {
+                        sendRawJsonToSinglePeer(task.singleTargetEndpointId, task.json);
+                    } else {
+                        sendRawJsonToPeers(task.json, task.excludeEndpointId);
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                } catch (Exception ignored) {
+                    // Keep dispatcher alive
+                }
+            }
+        }, "mesh-qos-dispatch");
+        dispatchThread.start();
+    }
+
+    private int resolveKindPriority(String kind) {
+        if ("amber".equals(kind) || "ack".equals(kind)) return PRIO_AMBER_ACK;
+        if ("voice".equals(kind)) return PRIO_VOICE;
+        return PRIO_PHOTO;
+    }
+
+    private void enqueueBroadcast(int priority, String json, String excludeEndpointId) {
+        outgoingQueue.offer(new OutgoingMeshTask(
+            priority,
+            outgoingSequence.incrementAndGet(),
+            json,
+            null,
+            excludeEndpointId
+        ));
+    }
+
+    private void enqueueSinglePeer(int priority, String endpointId, String json) {
+        outgoingQueue.offer(new OutgoingMeshTask(
+            priority,
+            outgoingSequence.incrementAndGet(),
+            json,
+            endpointId,
+            null
+        ));
+    }
+
     private void handleLocalOutgoingJson(String packetJson) {
         try {
             long now = System.currentTimeMillis();
             pruneExpiredMaps(now);
             JSONObject obj = new JSONObject(packetJson);
             String id = obj.optString("id", "");
+            String kind = obj.optString("kind", "");
+            int priority = resolveKindPriority(kind);
             long expiresAt = obj.optLong("expiresAt", now + 60_000L);
             if (!id.isEmpty()) {
                 seenPackets.putIfAbsent(id, expiresAt);
                 playedPackets.putIfAbsent(id, expiresAt);
-                cachePacketForMesh(id, packetJson, expiresAt);
+                cachePacketForMesh(id, packetJson, priority, expiresAt);
             }
-            sendRawJsonToPeers(packetJson, null);
+            enqueueBroadcast(priority, packetJson, null);
         } catch (Exception ignored) {
             // Ignore malformed outgoing JSON
         }
@@ -640,13 +747,42 @@ public class MeshForegroundService extends Service {
                 return;
             }
 
+            String kind = obj.optString("kind", "");
+            if ("ack".equals(kind)) {
+                String ackForId = obj.optString("ackForId", "");
+                String targetDeviceId = obj.optString("targetDeviceId", "");
+                if (!localDeviceId.isEmpty() && localDeviceId.equals(targetDeviceId)) {
+                    if (!ackForId.isEmpty() && ackedPackets.putIfAbsent(ackForId, expiresAt) == null) {
+                        if (audioPlayer != null) {
+                            audioPlayer.playRelayAckTick(vibrationOnly || radioOffline);
+                        }
+                        MeshBridgePlugin.emitPacketAck(ackForId);
+                    }
+                    return;
+                }
+                int hops = obj.optInt("hops", 1);
+                if (hops < MAX_HOPS) {
+                    obj.put("hops", hops + 1);
+                    enqueueBroadcast(PRIO_AMBER_ACK, obj.toString(), sourceEndpointId);
+                }
+                return;
+            }
+
             // Deliver immediately to JS UI if WebView is active
             MeshBridgePlugin.emitIncomingPacket(json);
 
             // Native background playback even when screen is off or WebView is paused
             processNativePlaybackIfEligible(obj, id, expiresAt);
 
-            // Multi-hop true mesh relay to all other connected peers
+            // Send lightweight encrypted-free ACK confirmation back toward origin
+            String senderDeviceId = obj.optString("senderDeviceId", "");
+            if (!localDeviceId.isEmpty()
+                && !senderDeviceId.isEmpty()
+                && !localDeviceId.equals(senderDeviceId)) {
+                sendAckConfirmation(id, senderDeviceId, sourceEndpointId, now);
+            }
+
+            // Multi-hop true mesh relay with QoS priority
             int hops = obj.optInt("hops", 1);
             if (hops < MAX_HOPS) {
                 obj.put("hops", hops + 1);
@@ -658,16 +794,35 @@ public class MeshForegroundService extends Service {
                     path.put("Relay-" + localEndpointName.substring(Math.min(3, localEndpointName.length())));
                     obj.put("relayPath", path);
                 }
+                int priority = resolveKindPriority(kind);
                 String relayedJson = obj.toString();
-                cachePacketForMesh(id, relayedJson, expiresAt);
-                sendRawJsonToPeers(relayedJson, sourceEndpointId);
+                cachePacketForMesh(id, relayedJson, priority, expiresAt);
+                enqueueBroadcast(priority, relayedJson, sourceEndpointId);
             }
         } catch (Exception ignored) {
             // Ignore malformed incoming packet
         }
     }
 
-    private void cachePacketForMesh(String id, String json, long expiresAt) {
+    private void sendAckConfirmation(String packetId, String targetDeviceId, String backEndpointId, long now) {
+        try {
+            long expiresAt = now + 15_000L;
+            String ackId = "ack-" + packetId + "-" + localDeviceId;
+            seenPackets.putIfAbsent(ackId, expiresAt);
+            JSONObject ack = new JSONObject();
+            ack.put("id", ackId);
+            ack.put("kind", "ack");
+            ack.put("ackForId", packetId);
+            ack.put("targetDeviceId", targetDeviceId);
+            ack.put("expiresAt", expiresAt);
+            ack.put("hops", 1);
+            enqueueSinglePeer(PRIO_AMBER_ACK, backEndpointId, ack.toString());
+        } catch (Exception ignored) {
+            // Ignore ACK build failure
+        }
+    }
+
+    private void cachePacketForMesh(String id, String json, int priority, long expiresAt) {
         if (relayCache.size() >= MAX_RELAY_CACHE) {
             String oldestKey = null;
             long earliest = Long.MAX_VALUE;
@@ -681,7 +836,7 @@ public class MeshForegroundService extends Service {
                 relayCache.remove(oldestKey);
             }
         }
-        relayCache.put(id, new CachedRelayPacket(json, expiresAt));
+        relayCache.put(id, new CachedRelayPacket(json, priority, expiresAt));
     }
 
     private void syncCachedPacketsToNewPeer(String endpointId) {
@@ -690,7 +845,7 @@ public class MeshForegroundService extends Service {
         pruneExpiredMaps(now);
         for (CachedRelayPacket cached : relayCache.values()) {
             if (cached.expiresAt > now) {
-                sendRawJsonToSinglePeer(endpointId, cached.json);
+                enqueueSinglePeer(cached.priority, endpointId, cached.json);
             }
         }
     }
@@ -809,9 +964,33 @@ public class MeshForegroundService extends Service {
         }
     }
 
+    private boolean isLowBatteryOrPowerSave() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            if (pm != null && pm.isPowerSaveMode()) {
+                return true;
+            }
+            Intent status = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (status != null) {
+                int plugged = status.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
+                if (plugged != 0) return false;
+                int level = status.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                int scale = status.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+                if (level >= 0 && scale > 0) {
+                    int pct = (level * 100) / scale;
+                    return pct <= 20;
+                }
+            }
+        } catch (Exception ignored) {
+            // Default to normal cadence
+        }
+        return false;
+    }
+
     private void pruneExpiredMaps(long now) {
         pruneMap(seenPackets, now);
         pruneMap(playedPackets, now);
+        pruneMap(ackedPackets, now);
         if (!relayCache.isEmpty()) {
             Iterator<Map.Entry<String, CachedRelayPacket>> it = relayCache.entrySet().iterator();
             while (it.hasNext()) {

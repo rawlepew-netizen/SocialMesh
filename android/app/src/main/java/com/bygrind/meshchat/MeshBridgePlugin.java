@@ -1,5 +1,6 @@
 package com.bygrind.meshchat;
 
+import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.media.AudioAttributes;
@@ -7,7 +8,9 @@ import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
+import android.util.Base64;
 
+import androidx.activity.result.ActivityResult;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 
@@ -15,6 +18,7 @@ import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.io.File;
@@ -79,6 +83,23 @@ public class MeshBridgePlugin extends Plugin {
         MeshBridgePlugin plugin = activeInstance.get();
         if (plugin == null || plugin.getBridge() == null) return;
         plugin.getBridge().executeOnMainThread(() -> plugin.notifyListeners("meshStatus", data));
+    }
+
+    public static void emitHardwarePtt(boolean pressed) {
+        MeshBridgePlugin plugin = activeInstance.get();
+        if (plugin == null || plugin.getBridge() == null) return;
+        JSObject data = new JSObject();
+        data.put("pressed", pressed);
+        plugin.getBridge().executeOnMainThread(() -> plugin.notifyListeners("hardwarePtt", data));
+    }
+
+    public static void emitPacketAck(String packetId) {
+        if (packetId == null || packetId.isEmpty()) return;
+        MeshBridgePlugin plugin = activeInstance.get();
+        if (plugin == null || plugin.getBridge() == null) return;
+        JSObject data = new JSObject();
+        data.put("packetId", packetId);
+        plugin.getBridge().executeOnMainThread(() -> plugin.notifyListeners("meshAck", data));
     }
 
     @Override
@@ -183,6 +204,39 @@ public class MeshBridgePlugin extends Plugin {
     public void stopNativePlayback(PluginCall call) {
         MeshForegroundService.stopNativePlayback();
         call.resolve();
+    }
+
+    @PluginMethod
+    public void captureNativePhoto(PluginCall call) {
+        try {
+            Intent intent = new Intent(getContext(), NativeCameraActivity.class);
+            startActivityForResult(call, intent, "handleNativeCameraResult");
+        } catch (Exception e) {
+            JSObject res = new JSObject();
+            res.put("ok", false);
+            res.put("error", e.getMessage());
+            call.resolve(res);
+        }
+    }
+
+    @ActivityCallback
+    private void handleNativeCameraResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        JSObject res = new JSObject();
+        if (result != null && result.getResultCode() == Activity.RESULT_OK) {
+            byte[] jpeg = NativeCameraActivity.consumePendingJpegBytes();
+            if (jpeg != null && jpeg.length > 0) {
+                res.put("ok", true);
+                res.put("base64", Base64.encodeToString(jpeg, Base64.NO_WRAP));
+                res.put("mimeType", "image/jpeg");
+                call.resolve(res);
+                return;
+            }
+        }
+        NativeCameraActivity.consumePendingJpegBytes();
+        res.put("ok", false);
+        res.put("cancelled", true);
+        call.resolve(res);
     }
 
     @PluginMethod

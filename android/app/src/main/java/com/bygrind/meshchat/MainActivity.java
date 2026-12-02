@@ -10,6 +10,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.view.KeyEvent;
 import android.view.WindowManager;
 
 import androidx.annotation.NonNull;
@@ -25,6 +26,7 @@ public class MainActivity extends BridgeActivity {
     private static final int PERMISSIONS_REQUEST_CODE = 4401;
     private static final String PREFS_NAME = "mesh_chat_native_prefs";
     private static final String KEY_ASKED_BATTERY_OPT = "asked_battery_opt";
+    private boolean hardwarePttPressed = false;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -48,6 +50,41 @@ public class MainActivity extends BridgeActivity {
         } else {
             MeshForegroundService.emitCurrentStatusSnapshot(this);
         }
+    }
+
+    @Override
+    public void onPause() {
+        if (hardwarePttPressed) {
+            hardwarePttPressed = false;
+            MeshBridgePlugin.emitHardwarePtt(false);
+        }
+        super.onPause();
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        int keyCode = event.getKeyCode();
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            boolean micGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
+            if (micGranted && MeshForegroundService.isRadioOnline()) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                    if (event.getRepeatCount() == 0 && !hardwarePttPressed) {
+                        hardwarePttPressed = true;
+                        MeshBridgePlugin.emitHardwarePtt(true);
+                    }
+                    return true;
+                }
+                if (event.getAction() == KeyEvent.ACTION_UP) {
+                    if (hardwarePttPressed) {
+                        hardwarePttPressed = false;
+                        MeshBridgePlugin.emitHardwarePtt(false);
+                    }
+                    return true;
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     @Override

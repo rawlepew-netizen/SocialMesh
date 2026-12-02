@@ -86,6 +86,13 @@ public final class NativeRadioAudioPlayer {
         vibratePattern(new long[]{0, 90});
     }
 
+    public void playRelayAckTick(boolean silentVibrationOnly) {
+        vibratePattern(new long[]{0, 26, 42, 26});
+        if (!silentVibrationOnly) {
+            queueExecutor.execute(this::playAckPipSync);
+        }
+    }
+
     public void stopActivePlayback() {
         MediaPlayer mp = activeMediaPlayer.getAndSet(null);
         if (mp != null) {
@@ -165,6 +172,17 @@ public final class NativeRadioAudioPlayer {
                 tempFile.delete();
             }
         }
+    }
+
+    private void playAckPipSync() {
+        int totalSamples = (int) (SAMPLE_RATE * 0.045);
+        short[] pcm = new short[totalSamples];
+        for (int i = 0; i < totalSamples; i++) {
+            double t = (double) i / SAMPLE_RATE;
+            double env = 1.0 - ((double) i / totalSamples);
+            pcm[i] = (short) (Math.sin(2.0 * Math.PI * 2240.0 * t) * 1800.0 * env);
+        }
+        playPcmStaticSync(pcm, 50);
     }
 
     private void playNextelIncomingChirpSync() {
