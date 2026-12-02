@@ -15,8 +15,6 @@ interface MeshBridgePlugin {
   }): Promise<void>;
   playNativeVoiceClip(options: {packetId: string; base64: string}): Promise<void>;
   stopNativePlayback(): Promise<void>;
-  startGnssTracking(): Promise<void>;
-  stopGnssTracking(): Promise<void>;
   requestRadioAudioFocus(): Promise<void>;
   abandonRadioAudioFocus(): Promise<void>;
   shareApkSpore(): Promise<{ok: boolean; error?: string}>;
@@ -32,18 +30,6 @@ interface MeshBridgePlugin {
     eventName: 'nativePlaybackState',
     listenerFunc: (data: {packetId?: string; playing?: boolean}) => void
   ): Promise<PluginListenerHandle>;
-  addListener(
-    eventName: 'gnssFix',
-    listenerFunc: (data: NativeGnssFix) => void
-  ): Promise<PluginListenerHandle>;
-  addListener(
-    eventName: 'gnssSatellites',
-    listenerFunc: (data: NativeGnssSatellites) => void
-  ): Promise<PluginListenerHandle>;
-  addListener(
-    eventName: 'compassHeading',
-    listenerFunc: (data: {headingDeg?: number}) => void
-  ): Promise<PluginListenerHandle>;
 }
 
 export interface NativeMeshStatus {
@@ -55,31 +41,6 @@ export interface NativeMeshStatus {
   bluetoothEnabled: boolean;
   locationEnabled: boolean;
   lastError: string;
-}
-
-export interface NativeGnssFix {
-  lat: number;
-  lon: number;
-  alt?: number;
-  accuracy?: number;
-  speed?: number;
-  bearing?: number;
-  time?: number;
-}
-
-export interface NativeGnssSatellites {
-  providerEnabled?: boolean;
-  permissionMissing?: boolean;
-  total?: number;
-  used?: number;
-  gps?: number;
-  glonass?: number;
-  galileo?: number;
-  beidou?: number;
-  gpsVis?: number;
-  glonassVis?: number;
-  galileoVis?: number;
-  beidouVis?: number;
 }
 
 const MeshBridge = Capacitor.isNativePlatform()
@@ -321,78 +282,5 @@ export async function shareInstalledApkViaNativeBridge(): Promise<{
   } catch {
     return {handled: false, ok: false};
   }
-}
-
-export async function startNativeGnssTracking(): Promise<void> {
-  if (!MeshBridge) return;
-  try {
-    await MeshBridge.startGnssTracking();
-  } catch {
-    // Ignore GNSS start error
-  }
-}
-
-export async function stopNativeGnssTracking(): Promise<void> {
-  if (!MeshBridge) return;
-  try {
-    await MeshBridge.stopGnssTracking();
-  } catch {
-    // Ignore GNSS stop error
-  }
-}
-
-export function subscribeNativeGnssEvents(handlers: {
-  onFix: (fix: NativeGnssFix) => void;
-  onSatellites: (sats: NativeGnssSatellites) => void;
-  onHeading: (headingDeg: number) => void;
-}): () => void {
-  if (!MeshBridge) return () => {};
-
-  const handles: PluginListenerHandle[] = [];
-  let cancelled = false;
-
-  const register = (
-    promise: Promise<PluginListenerHandle>,
-  ) => {
-    promise
-      .then((h) => {
-        if (cancelled) {
-          void h.remove();
-        } else {
-          handles.push(h);
-        }
-      })
-      .catch(() => {});
-  };
-
-  register(
-    MeshBridge.addListener('gnssFix', (data) => {
-      if (typeof data?.lat === 'number' && typeof data?.lon === 'number') {
-        handlers.onFix(data);
-      }
-    })
-  );
-
-  register(
-    MeshBridge.addListener('gnssSatellites', (data) => {
-      if (data) handlers.onSatellites(data);
-    })
-  );
-
-  register(
-    MeshBridge.addListener('compassHeading', (data) => {
-      if (typeof data?.headingDeg === 'number') {
-        handlers.onHeading(data.headingDeg);
-      }
-    })
-  );
-
-  return () => {
-    cancelled = true;
-    for (const h of handles) {
-      void h.remove();
-    }
-    handles.length = 0;
-  };
 }
 

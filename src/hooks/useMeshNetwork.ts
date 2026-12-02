@@ -8,7 +8,6 @@ import {
   type PacketKind,
   type PrivateBandConfig,
   type PrivateBandId,
-  type SharedWaypointPayload,
 } from '../lib/bands';
 import {
   computePrivateBandId,
@@ -20,7 +19,6 @@ import {
 import {
   enqueueBase64Audio,
   playAmberBuzzTone,
-  speakTextTTS,
   stopActiveAudioPlayback,
   triggerVibrationOnlyPulse,
   unlockRadioAudio,
@@ -45,36 +43,7 @@ export interface DecodedMessage {
   text?: string;
   mediaBase64?: string;
   mimeType?: string;
-  waypoint?: SharedWaypointPayload;
   decryptionFailed?: boolean;
-}
-
-const VALID_WP_ICONS = new Set(['pin', 'camp', 'water', 'peak', 'alert']);
-function parseSharedWaypoint(raw: unknown): SharedWaypointPayload | undefined {
-  if (!raw || typeof raw !== 'object') return undefined;
-  const obj = raw as Record<string, unknown>;
-  if (
-    typeof obj.name !== 'string' ||
-    typeof obj.lat !== 'number' ||
-    typeof obj.lon !== 'number' ||
-    !Number.isFinite(obj.lat) ||
-    !Number.isFinite(obj.lon)
-  ) {
-    return undefined;
-  }
-  const icon =
-    typeof obj.icon === 'string' && VALID_WP_ICONS.has(obj.icon)
-      ? (obj.icon as SharedWaypointPayload['icon'])
-      : 'pin';
-  return {
-    name: obj.name.trim().slice(0, 28) || 'Waypoint',
-    lat: obj.lat,
-    lon: obj.lon,
-    alt: typeof obj.alt === 'number' && Number.isFinite(obj.alt) ? obj.alt : undefined,
-    icon,
-    accuracy:
-      typeof obj.accuracy === 'number' && Number.isFinite(obj.accuracy) ? obj.accuracy : undefined,
-  };
 }
 
 const CALLSIGN_PREF_KEY = 'mesh_chat_callsign_pref_v1';
@@ -370,7 +339,7 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
       );
       if (!decryptedText) return;
 
-      let parsed: {text?: string; base64?: string; mimeType?: string; waypoint?: unknown} = {};
+      let parsed: {text?: string; base64?: string; mimeType?: string} = {};
       try {
         parsed = JSON.parse(decryptedText);
       } catch {
@@ -382,7 +351,6 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
         text: parsed.text,
         mediaBase64: parsed.base64,
         mimeType: parsed.mimeType || packet.mimeType,
-        waypoint: parseSharedWaypoint(parsed.waypoint),
       };
 
       const band = getBandSpec(packet.bandId, privateBandsRef.current);
@@ -391,19 +359,17 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
         if (!isFromSelf) {
           enqueuePushOverlay(decoded);
           if (!nativeAlreadyHandlesAudio) {
-            // Amber alerts break through even in Vibration-Only silent mode
             playAmberBuzzTone(false);
             triggerVibrationOnlyPulse(true);
-            if (parsed.text) {
-              setTimeout(() => {
-                speakTextTTS(`Alerta de ${packet.senderCallsign}: ${parsed.text}`);
-              }, 520);
-            }
           }
         }
       } else if (packet.kind === 'photo') {
         if (!isFromSelf) {
           enqueuePushOverlay(decoded);
+          if (!nativeAlreadyHandlesAudio) {
+            playAmberBuzzTone(false);
+            triggerVibrationOnlyPulse(true);
+          }
         }
       } else if (packet.kind === 'voice' && parsed.base64 && !isFromSelf && !nativeAlreadyHandlesAudio) {
         if (!isVibrationOnlyRef.current) {
@@ -455,14 +421,12 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
             text?: string;
             base64?: string;
             mimeType?: string;
-            waypoint?: unknown;
           };
           results.push({
             packet: pkt,
             text: parsed.text,
             mediaBase64: parsed.base64,
             mimeType: parsed.mimeType || pkt.mimeType,
-            waypoint: parseSharedWaypoint(parsed.waypoint),
           });
         } catch {
           results.push({packet: pkt, text: plain});
@@ -524,7 +488,7 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
             void ensureNativeMeshForegroundService();
           }
         });
-      }, 5000);
+      }, 6000);
     }
 
     const unsubscribeNative = subscribeNativeMeshPackets((packet) => {
@@ -731,7 +695,6 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
         text?: string;
         base64?: string;
         mimeType?: string;
-        waypoint?: SharedWaypointPayload;
       },
       ttlSeconds: number,
       durationMs?: number,

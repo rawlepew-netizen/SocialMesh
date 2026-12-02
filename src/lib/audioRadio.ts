@@ -159,19 +159,6 @@ export function triggerVibrationOnlyPulse(isAmber: boolean): void {
   }
 }
 
-export function speakTextTTS(text: string): void {
-  if (!text || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-  try {
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = 'es-MX';
-    utterance.rate = 1.05;
-    window.speechSynthesis.speak(utterance);
-  } catch {
-    // Ignore SpeechSynthesis error
-  }
-}
-
 export interface ActiveRecording {
   stop: () => Promise<{base64: string; mimeType: string; durationMs: number} | null>;
   cancel: () => void;

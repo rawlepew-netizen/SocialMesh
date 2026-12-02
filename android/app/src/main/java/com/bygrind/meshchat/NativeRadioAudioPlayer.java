@@ -12,12 +12,10 @@ import android.os.Build;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
-import android.speech.tts.TextToSpeech;
 import android.util.Base64;
 
 import java.io.File;
 import java.io.FileOutputStream;
-import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -31,37 +29,12 @@ public final class NativeRadioAudioPlayer {
     private final Context appContext;
     private final ExecutorService queueExecutor = Executors.newSingleThreadExecutor();
     private final AtomicReference<MediaPlayer> activeMediaPlayer = new AtomicReference<>(null);
-    private final Object ttsLock = new Object();
 
-    private TextToSpeech tts;
-    private volatile boolean ttsReady = false;
     private AudioFocusRequest activeAudioFocusRequest;
     private final AudioManager.OnAudioFocusChangeListener legacyFocusListener = focusChange -> {};
 
     public NativeRadioAudioPlayer(Context context) {
         this.appContext = context.getApplicationContext();
-        initTts();
-    }
-
-    private void initTts() {
-        try {
-            tts = new TextToSpeech(appContext, status -> {
-                if (status == TextToSpeech.SUCCESS) {
-                    synchronized (ttsLock) {
-                        if (tts != null) {
-                            int res = tts.setLanguage(new Locale("es", "MX"));
-                            if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-                                tts.setLanguage(Locale.getDefault());
-                            }
-                            tts.setSpeechRate(1.05f);
-                            ttsReady = true;
-                        }
-                    }
-                }
-            });
-        } catch (Exception ignored) {
-            ttsReady = false;
-        }
     }
 
     public void enqueueVoiceClip(String packetId, String base64Audio, boolean playIncomingChirp) {
@@ -93,20 +66,20 @@ public final class NativeRadioAudioPlayer {
         });
     }
 
-    public void triggerAmberAlert(String senderCallsign, String messageText) {
+    public void triggerAmberAlert() {
         vibratePattern(new long[]{0, 220, 90, 220, 90, 380});
         queueExecutor.execute(() -> {
             requestAudioFocus();
             try {
                 playAmberBuzzSync();
-                if (messageText != null && !messageText.trim().isEmpty()) {
-                    String spoken = "Alerta de " + (senderCallsign != null ? senderCallsign : "radio") + ": " + messageText;
-                    speakTextSync(spoken);
-                }
             } finally {
                 abandonAudioFocus();
             }
         });
+    }
+
+    public void triggerAmberBuzzOnly() {
+        triggerAmberAlert();
     }
 
     public void vibrateSilentMessage() {
@@ -129,32 +102,12 @@ public final class NativeRadioAudioPlayer {
                 // Ignore
             }
         }
-        synchronized (ttsLock) {
-            if (tts != null && ttsReady) {
-                try {
-                    tts.stop();
-                } catch (Exception ignored) {
-                    // Ignore
-                }
-            }
-        }
         abandonAudioFocus();
     }
 
     public void shutdown() {
         stopActivePlayback();
         queueExecutor.shutdownNow();
-        synchronized (ttsLock) {
-            if (tts != null) {
-                try {
-                    tts.shutdown();
-                } catch (Exception ignored) {
-                    // Ignore
-                }
-                tts = null;
-                ttsReady = false;
-            }
-        }
     }
 
     private void playAudioBytesSync(byte[] audioBytes) {
@@ -211,22 +164,6 @@ public final class NativeRadioAudioPlayer {
                 //noinspection ResultOfMethodCallIgnored
                 tempFile.delete();
             }
-        }
-    }
-
-    private void speakTextSync(String text) {
-        synchronized (ttsLock) {
-            if (tts == null || !ttsReady) return;
-            try {
-                tts.speak(text, TextToSpeech.QUEUE_ADD, null, "amber-" + System.currentTimeMillis());
-            } catch (Exception ignored) {
-                return;
-            }
-        }
-        try {
-            Thread.sleep(Math.min(5000L, Math.max(1200L, text.length() * 65L)));
-        } catch (InterruptedException ignored) {
-            Thread.currentThread().interrupt();
         }
     }
 

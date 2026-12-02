@@ -87,7 +87,7 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "revision": "a174142f7df4b3901941629a230dba2b"
   }, {
     "url": "index.html",
-    "revision": "d0dd74184411565331c4cd6fd19ea79c"
+    "revision": "cfa64d5729db5ef5f2eab07a1b2059ca"
   }, {
     "url": "icon.svg",
     "revision": "8c2fdeb7d0360d8d61af6129801f236f"
@@ -98,13 +98,10 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "url": "assets/workbox-window.prod.es5-Bd17z0YL.js",
     "revision": null
   }, {
-    "url": "assets/maplibre-gl-worker-B9FtPRkf.mjs",
+    "url": "assets/index-DEzOLNjo.js",
     "revision": null
   }, {
-    "url": "assets/index-D5CLchDN.js",
-    "revision": null
-  }, {
-    "url": "assets/index-CiugjtD1.css",
+    "url": "assets/index-BM5Fy-_d.css",
     "revision": null
   }, {
     "url": "assets/aistudio/Screenshot_20261128-235337_c1dfca58.png",

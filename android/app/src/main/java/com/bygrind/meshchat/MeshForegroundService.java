@@ -66,7 +66,7 @@ public class MeshForegroundService extends Service {
     private static final int MAX_BYTES_PAYLOAD = 30_000;
     private static final int MAX_STREAM_BYTES = 2 * 1024 * 1024;
     private static final int MAX_RELAY_CACHE = 24;
-    private static final long WATCHDOG_INTERVAL_MS = 5_000L;
+    private static final long WATCHDOG_INTERVAL_MS = 6_000L;
     private static final long PENDING_TIMEOUT_MS = 10_000L;
     private static final long TIEBREAK_FALLBACK_MS = 3_500L;
 
@@ -724,7 +724,9 @@ public class MeshForegroundService extends Service {
         String senderCallsign = obj.optString("senderCallsign", "Radio");
 
         if ("amber".equals(kind)) {
-            audioPlayer.triggerAmberAlert(senderCallsign, text);
+            audioPlayer.triggerAmberAlert();
+        } else if ("photo".equals(kind)) {
+            audioPlayer.triggerAmberBuzzOnly();
         } else if ("voice".equals(kind) && base64 != null && !base64.isEmpty()) {
             if (!vibrationOnly) {
                 audioPlayer.enqueueVoiceClip(id, base64, true);

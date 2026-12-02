@@ -33,6 +33,23 @@
   }
 }
 
+@keyframes meshBlinkGrayBlue {
+  0%, 100% {
+    color: #7c8780;
+    border-color: rgba(124, 135, 128, 0.35);
+    background-color: rgba(20, 24, 22, 0.92);
+  }
+  50% {
+    color: #38bdf8;
+    border-color: rgba(56, 189, 248, 0.65);
+    background-color: rgba(56, 189, 248, 0.16);
+  }
+}
+
+.mesh-blink-gray-blue {
+  animation: meshBlinkGrayBlue 1.4s ease-in-out infinite;
+}
+
 /* Block printing / print-to-PDF capture */
 @media print {
   body * {

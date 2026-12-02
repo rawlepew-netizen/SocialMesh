@@ -31,7 +31,6 @@ public class MeshBridgePlugin extends Plugin {
         new WeakReference<>(null);
     private static volatile JSObject lastStatus = null;
 
-    private NativeGnssTracker gnssTracker;
     private AudioFocusRequest activeAudioFocusRequest;
     private final AudioManager.OnAudioFocusChangeListener legacyFocusListener = focusChange -> {
         // Focus changes handled transparently by WebView / Native player
@@ -54,13 +53,6 @@ public class MeshBridgePlugin extends Plugin {
         data.put("packetId", packetId);
         data.put("playing", playing);
         plugin.notifyListeners("nativePlaybackState", data);
-    }
-
-    public static void emitGnssEvent(String eventName, JSObject data) {
-        if (eventName == null || data == null) return;
-        MeshBridgePlugin plugin = activeInstance.get();
-        if (plugin == null || plugin.getBridge() == null) return;
-        plugin.notifyListeners(eventName, data);
     }
 
     public static void emitMeshStatus(
@@ -93,15 +85,11 @@ public class MeshBridgePlugin extends Plugin {
     public void load() {
         super.load();
         activeInstance = new WeakReference<>(this);
-        gnssTracker = new NativeGnssTracker(getContext());
         MeshForegroundService.emitCurrentStatusSnapshot(getContext());
     }
 
     @Override
     protected void handleOnDestroy() {
-        if (gnssTracker != null) {
-            gnssTracker.stop();
-        }
         abandonAudioFocusInternal();
         activeInstance = new WeakReference<>(null);
         super.handleOnDestroy();
@@ -194,23 +182,6 @@ public class MeshBridgePlugin extends Plugin {
     @PluginMethod
     public void stopNativePlayback(PluginCall call) {
         MeshForegroundService.stopNativePlayback();
-        call.resolve();
-    }
-
-    @PluginMethod
-    public void startGnssTracking(PluginCall call) {
-        if (gnssTracker == null) {
-            gnssTracker = new NativeGnssTracker(getContext());
-        }
-        gnssTracker.start();
-        call.resolve();
-    }
-
-    @PluginMethod
-    public void stopGnssTracking(PluginCall call) {
-        if (gnssTracker != null) {
-            gnssTracker.stop();
-        }
         call.resolve();
     }
 

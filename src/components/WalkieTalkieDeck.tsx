@@ -16,7 +16,7 @@ import {
   startWalkieRecording,
   type ActiveRecording,
 } from '../lib/audioRadio';
-import {compressAndStripExif} from '../lib/imageEncrypt';
+import {InstantCameraModal} from './InstantCameraModal';
 
 const MAX_PTT_MS = 20_000;
 
@@ -49,12 +49,11 @@ export const WalkieTalkieDeck: React.FC<WalkieTalkieDeckProps> = ({
   const [audioLevel, setAudioLevel] = useState(0);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [micError, setMicError] = useState<string | null>(null);
-  const [photoBusy, setPhotoBusy] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
 
   const activeRecRef = useRef<ActiveRecording | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const recStartRef = useRef<number>(0);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const isRecordingRef = useRef(isRecording);
 
   useEffect(() => {
@@ -172,26 +171,8 @@ export const WalkieTalkieDeck: React.FC<WalkieTalkieDeckProps> = ({
   };
 
   const handlePhotoClick = () => {
-    if (txDisabled || photoBusy) return;
-    onSuppressFocusShield(true);
-    fileInputRef.current?.click();
-    setTimeout(() => onSuppressFocusShield(false), 4000);
-  };
-
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    onSuppressFocusShield(false);
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setPhotoBusy(true);
-    try {
-      const {base64, mimeType} = await compressAndStripExif(file, 640, 0.72);
-      await onSendPhoto(base64, mimeType, 45);
-    } catch (err) {
-      setMicError(err instanceof Error ? err.message : 'Error al cifrar la foto.');
-    } finally {
-      setPhotoBusy(false);
-    }
+    if (txDisabled) return;
+    setCameraOpen(true);
   };
 
   const secFormatted = (elapsedMs / 1000).toFixed(1).padStart(4, '0');
@@ -199,13 +180,11 @@ export const WalkieTalkieDeck: React.FC<WalkieTalkieDeckProps> = ({
 
   return (
     <div className="border-t border-[#242B26] bg-[#111412] px-4 py-4 space-y-4">
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="image/*"
-        capture="environment"
-        onChange={handleFileChange}
-        className="hidden"
+      <InstantCameraModal
+        open={cameraOpen}
+        onClose={() => setCameraOpen(false)}
+        onSendPhoto={onSendPhoto}
+        onSuppressFocusShield={onSuppressFocusShield}
       />
 
       {micError && (
@@ -270,16 +249,16 @@ export const WalkieTalkieDeck: React.FC<WalkieTalkieDeckProps> = ({
           </button>
         </div>
 
-        {/* Right Satellite: Encrypted Photo */}
+        {/* Right Satellite: Instant HDR Photo */}
         <button
           type="button"
-          disabled={txDisabled || photoBusy}
+          disabled={txDisabled}
           onClick={handlePhotoClick}
           className="min-h-[56px] min-w-[74px] px-3 py-2.5 rounded-2xl border border-[#2C352F] bg-[#181C19] hover:border-emerald-500/60 hover:bg-emerald-500/10 active:scale-[0.97] transition-all flex flex-col items-center justify-center gap-1 disabled:opacity-40"
         >
           <Camera className="w-5 h-5 text-emerald-400" />
           <span className="text-[11px] font-semibold text-[#F2F4F2] whitespace-nowrap">
-            {photoBusy ? 'Cifrando...' : 'Foto'}
+            Foto
           </span>
         </button>
       </div>
