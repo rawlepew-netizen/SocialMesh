@@ -52,14 +52,18 @@ public final class NativeRadioAudioPlayer {
                 MeshBridgePlugin.emitPlaybackState(packetId, true);
             }
             requestAudioFocus();
+            boolean playedOk = false;
             try {
                 if (playIncomingChirp) {
                     playNextelIncomingChirpSync();
                 }
-                playAudioBytesSync(audioBytes);
+                playedOk = playAudioBytesSync(audioBytes);
+                if (!playedOk && packetId != null && !packetId.isEmpty()) {
+                    MeshBridgePlugin.emitPlaybackFallback(packetId, base64Audio);
+                }
             } finally {
                 abandonAudioFocus();
-                if (packetId != null && !packetId.isEmpty()) {
+                if (playedOk && packetId != null && !packetId.isEmpty()) {
                     MeshBridgePlugin.emitPlaybackState(packetId, false);
                 }
             }
@@ -117,41 +121,94 @@ public final class NativeRadioAudioPlayer {
         queueExecutor.shutdownNow();
     }
 
-    private void playAudioBytesSync(byte[] audioBytes) {
+    private String detectAudioExtension(byte[] data) {
+        if (data == null || data.length < 8) {
+            return ".m4a";
+        }
+        // MP4 / M4A / 3GP ('ftyp' at offset 4)
+        if (data[4] == 'f' && data[5] == 't' && data[6] == 'y' && data[7] == 'p') {
+            return ".m4a";
+        }
+        // EBML / WebM
+        if ((data[0] & 0xFF) == 0x1A && (data[1] & 0xFF) == 0x45
+            && (data[2] & 0xFF) == 0xDF && (data[3] & 0xFF) == 0xA3) {
+            return ".webm";
+        }
+        // Ogg / Opus
+        if (data[0] == 'O' && data[1] == 'g' && data[2] == 'g' && data[3] == 'S') {
+            return ".ogg";
+        }
+        // WAV / RIFF
+        if (data[0] == 'R' && data[1] == 'I' && data[2] == 'F' && data[3] == 'F') {
+            return ".wav";
+        }
+        // MP3 (ID3 or MPEG frame sync)
+        if ((data[0] == 'I' && data[1] == 'D' && data[2] == '3')
+            || ((data[0] & 0xFF) == 0xFF && (data[1] & 0xE0) == 0xE0)) {
+            return ".mp3";
+        }
+        return ".m4a";
+    }
+
+    private boolean playAudioBytesSync(byte[] audioBytes) {
         MediaPlayer mp = new MediaPlayer();
         CountDownLatch latch = new CountDownLatch(1);
         activeMediaPlayer.set(mp);
         File tempFile = null;
+        final boolean[] hadError = {false};
+        boolean started = false;
 
         try {
             mp.setAudioAttributes(
                 new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build()
             );
+            mp.setVolume(1.0f, 1.0f);
             mp.setOnCompletionListener(player -> latch.countDown());
             mp.setOnErrorListener((player, what, extra) -> {
+                hadError[0] = true;
                 latch.countDown();
                 return true;
             });
 
+            String ext = detectAudioExtension(audioBytes);
+            boolean prepared = false;
             try {
-                tempFile = File.createTempFile("rx_", ".webm", appContext.getCacheDir());
+                tempFile = File.createTempFile("rx_", ext, appContext.getCacheDir());
                 try (FileOutputStream fos = new FileOutputStream(tempFile)) {
                     fos.write(audioBytes);
                     fos.flush();
                 }
                 mp.setDataSource(tempFile.getAbsolutePath());
+                mp.prepare();
+                prepared = true;
             } catch (Exception fileErr) {
-                mp.setDataSource(new InMemoryMediaDataSource(audioBytes));
+                try {
+                    mp.reset();
+                    mp.setAudioAttributes(
+                        new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    );
+                    mp.setVolume(1.0f, 1.0f);
+                    mp.setDataSource(new InMemoryMediaDataSource(audioBytes));
+                    mp.prepare();
+                    prepared = true;
+                } catch (Exception ignored) {
+                    prepared = false;
+                }
             }
 
-            mp.prepare();
-            mp.start();
-            latch.await(MAX_CLIP_WAIT_SECONDS, TimeUnit.SECONDS);
+            if (prepared) {
+                mp.start();
+                started = true;
+                latch.await(MAX_CLIP_WAIT_SECONDS, TimeUnit.SECONDS);
+            }
         } catch (Exception ignored) {
-            // Ignore malformed or interrupted clip
+            started = false;
         } finally {
             activeMediaPlayer.compareAndSet(mp, null);
             try {
@@ -172,6 +229,7 @@ public final class NativeRadioAudioPlayer {
                 tempFile.delete();
             }
         }
+        return started && !hadError[0];
     }
 
     private void playAckPipSync() {
@@ -295,11 +353,18 @@ public final class NativeRadioAudioPlayer {
     public void requestAudioFocus() {
         AudioManager am = (AudioManager) appContext.getSystemService(Context.AUDIO_SERVICE);
         if (am == null) return;
+        try {
+            if (am.getMode() != AudioManager.MODE_NORMAL) {
+                am.setMode(AudioManager.MODE_NORMAL);
+            }
+        } catch (Exception ignored) {
+            // Ignore mode change restriction
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             if (activeAudioFocusRequest == null) {
                 AudioAttributes attrs = new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build();
                 activeAudioFocusRequest = new AudioFocusRequest.Builder(
                     AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK

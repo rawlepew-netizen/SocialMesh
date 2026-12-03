@@ -167,41 +167,50 @@ export interface ActiveRecording {
 export async function startWalkieRecording(
   onLevel: (level: number) => void
 ): Promise<ActiveRecording> {
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: {
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
-    },
-  });
+  let stream: MediaStream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    });
+  } catch {
+    stream = await navigator.mediaDevices.getUserMedia({audio: true});
+  }
 
-  const ctx = getAudioContext();
   let rafId = 0;
   let sourceNode: MediaStreamAudioSourceNode | null = null;
   let analyser: AnalyserNode | null = null;
 
-  if (ctx) {
-    sourceNode = ctx.createMediaStreamSource(stream);
-    analyser = ctx.createAnalyser();
-    analyser.fftSize = 256;
-    sourceNode.connect(analyser);
-    const dataArray = new Uint8Array(analyser.frequencyBinCount);
-    const tick = () => {
-      if (!analyser) return;
-      analyser.getByteFrequencyData(dataArray);
-      let sum = 0;
-      for (let i = 0; i < dataArray.length; i++) sum += dataArray[i];
-      const avg = sum / dataArray.length / 255;
-      onLevel(Math.min(1, avg * 2.4));
+  try {
+    const ctx = getAudioContext();
+    if (ctx) {
+      sourceNode = ctx.createMediaStreamSource(stream);
+      analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      sourceNode.connect(analyser);
+      const dataArray = new Uint8Array(analyser.frequencyBinCount);
+      const tick = () => {
+        if (!analyser) return;
+        analyser.getByteFrequencyData(dataArray);
+        let sum = 0;
+        for (let i = 0; i < dataArray.length; i++) sum += dataArray[i];
+        const avg = sum / dataArray.length / 255;
+        onLevel(Math.min(1, avg * 2.4));
+        rafId = requestAnimationFrame(tick);
+      };
       rafId = requestAnimationFrame(tick);
-    };
-    rafId = requestAnimationFrame(tick);
+    }
+  } catch {
+    // Visual audio meter optional; keep recording active
   }
 
   const preferredMimes = [
+    'audio/mp4',
     'audio/webm;codecs=opus',
     'audio/webm',
-    'audio/mp4',
     'audio/ogg;codecs=opus',
   ];
   const mimeType =
@@ -209,11 +218,9 @@ export async function startWalkieRecording(
 
   let recorder: MediaRecorder;
   try {
-    recorder = mimeType
-      ? new MediaRecorder(stream, {mimeType, audioBitsPerSecond: 20000})
-      : new MediaRecorder(stream, {audioBitsPerSecond: 20000});
-  } catch {
     recorder = mimeType ? new MediaRecorder(stream, {mimeType}) : new MediaRecorder(stream);
+  } catch {
+    recorder = new MediaRecorder(stream);
   }
   const chunks: BlobPart[] = [];
   const startedAt = Date.now();
@@ -230,7 +237,11 @@ export async function startWalkieRecording(
   const cleanup = () => {
     cancelAnimationFrame(rafId);
     onLevel(0);
-    sourceNode?.disconnect();
+    try {
+      sourceNode?.disconnect();
+    } catch {
+      // Ignore disconnect error
+    }
     stream.getTracks().forEach((t) => t.stop());
   };
 
@@ -238,13 +249,17 @@ export async function startWalkieRecording(
     cancel: () => {
       cancelled = true;
       if (recorder.state !== 'inactive') {
-        recorder.stop();
+        try {
+          recorder.stop();
+        } catch {
+          // Ignore stop error
+        }
       }
       cleanup();
     },
     stop: () =>
       new Promise((resolve) => {
-        recorder.onstop = async () => {
+        recorder.onstop = () => {
           const durationMs = Date.now() - startedAt;
           cleanup();
           if (cancelled || durationMs < 250 || chunks.length === 0) {
@@ -267,7 +282,19 @@ export async function startWalkieRecording(
           reader.readAsDataURL(blob);
         };
         if (recorder.state !== 'inactive') {
-          recorder.stop();
+          try {
+            if (typeof recorder.requestData === 'function') {
+              recorder.requestData();
+            }
+          } catch {
+            // Ignore requestData error
+          }
+          try {
+            recorder.stop();
+          } catch {
+            cleanup();
+            resolve(null);
+          }
         } else {
           cleanup();
           resolve(null);

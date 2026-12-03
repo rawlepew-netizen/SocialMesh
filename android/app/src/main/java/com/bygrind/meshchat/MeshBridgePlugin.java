@@ -1,6 +1,5 @@
 package com.bygrind.meshchat;
 
-import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.media.AudioAttributes;
@@ -8,9 +7,7 @@ import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
-import android.util.Base64;
 
-import androidx.activity.result.ActivityResult;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 
@@ -18,7 +15,6 @@ import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
-import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.io.File;
@@ -35,6 +31,7 @@ public class MeshBridgePlugin extends Plugin {
         new WeakReference<>(null);
     private static volatile JSObject lastStatus = null;
 
+    private final NativeRadioRecorder nativeRecorder = new NativeRadioRecorder();
     private AudioFocusRequest activeAudioFocusRequest;
     private final AudioManager.OnAudioFocusChangeListener legacyFocusListener = focusChange -> {
         // Focus changes handled transparently by WebView / Native player
@@ -46,7 +43,7 @@ public class MeshBridgePlugin extends Plugin {
         if (plugin == null || plugin.getBridge() == null) return;
         JSObject data = new JSObject();
         data.put("packetJson", packetJson);
-        plugin.notifyListeners("meshPacket", data);
+        plugin.getBridge().executeOnMainThread(() -> plugin.notifyListeners("meshPacket", data));
     }
 
     public static void emitPlaybackState(String packetId, boolean playing) {
@@ -56,7 +53,25 @@ public class MeshBridgePlugin extends Plugin {
         JSObject data = new JSObject();
         data.put("packetId", packetId);
         data.put("playing", playing);
-        plugin.notifyListeners("nativePlaybackState", data);
+        plugin.getBridge().executeOnMainThread(() -> plugin.notifyListeners("nativePlaybackState", data));
+    }
+
+    public static void emitPlaybackFallback(String packetId, String base64) {
+        if (packetId == null || packetId.isEmpty() || base64 == null || base64.isEmpty()) return;
+        MeshBridgePlugin plugin = activeInstance.get();
+        if (plugin == null || plugin.getBridge() == null) return;
+        JSObject data = new JSObject();
+        data.put("packetId", packetId);
+        data.put("base64", base64);
+        plugin.getBridge().executeOnMainThread(() -> plugin.notifyListeners("nativePlaybackFallback", data));
+    }
+
+    public static void emitMicLevel(double level) {
+        MeshBridgePlugin plugin = activeInstance.get();
+        if (plugin == null || plugin.getBridge() == null) return;
+        JSObject data = new JSObject();
+        data.put("level", level);
+        plugin.getBridge().executeOnMainThread(() -> plugin.notifyListeners("nativeMicLevel", data));
     }
 
     public static void emitMeshStatus(
@@ -111,6 +126,7 @@ public class MeshBridgePlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        nativeRecorder.cancelRecording();
         abandonAudioFocusInternal();
         activeInstance = new WeakReference<>(null);
         super.handleOnDestroy();
@@ -207,36 +223,38 @@ public class MeshBridgePlugin extends Plugin {
     }
 
     @PluginMethod
-    public void captureNativePhoto(PluginCall call) {
-        try {
-            Intent intent = new Intent(getContext(), NativeCameraActivity.class);
-            startActivityForResult(call, intent, "handleNativeCameraResult");
-        } catch (Exception e) {
-            JSObject res = new JSObject();
-            res.put("ok", false);
-            res.put("error", e.getMessage());
-            call.resolve(res);
+    public void startNativeVoiceRecording(PluginCall call) {
+        StringBuilder err = new StringBuilder();
+        boolean started = nativeRecorder.startRecording(getContext(), err);
+        JSObject res = new JSObject();
+        res.put("ok", started);
+        if (!started) {
+            res.put("fallbackWeb", true);
+            res.put("error", err.toString());
         }
+        call.resolve(res);
     }
 
-    @ActivityCallback
-    private void handleNativeCameraResult(PluginCall call, ActivityResult result) {
-        if (call == null) return;
+    @PluginMethod
+    public void stopNativeVoiceRecording(PluginCall call) {
+        NativeRadioRecorder.StopResult result = nativeRecorder.stopRecording();
         JSObject res = new JSObject();
-        if (result != null && result.getResultCode() == Activity.RESULT_OK) {
-            byte[] jpeg = NativeCameraActivity.consumePendingJpegBytes();
-            if (jpeg != null && jpeg.length > 0) {
-                res.put("ok", true);
-                res.put("base64", Base64.encodeToString(jpeg, Base64.NO_WRAP));
-                res.put("mimeType", "image/jpeg");
-                call.resolve(res);
-                return;
-            }
+        res.put("ok", result.ok);
+        res.put("tooShort", result.tooShort);
+        if (result.ok) {
+            res.put("base64", result.base64);
+            res.put("mimeType", result.mimeType);
+            res.put("durationMs", result.durationMs);
+        } else if (result.error != null && !result.error.isEmpty()) {
+            res.put("error", result.error);
         }
-        NativeCameraActivity.consumePendingJpegBytes();
-        res.put("ok", false);
-        res.put("cancelled", true);
         call.resolve(res);
+    }
+
+    @PluginMethod
+    public void cancelNativeVoiceRecording(PluginCall call) {
+        nativeRecorder.cancelRecording();
+        call.resolve();
     }
 
     @PluginMethod

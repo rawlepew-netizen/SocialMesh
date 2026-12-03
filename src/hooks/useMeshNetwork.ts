@@ -34,6 +34,7 @@ import {
   subscribeNativeMeshPackets,
   subscribeNativeMeshStatus,
   subscribeNativePacketAck,
+  subscribeNativePlaybackFallback,
   subscribeNativePlaybackState,
   syncNativeRadioState,
   type NativeMeshStatus,
@@ -515,6 +516,24 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
       }
     });
 
+    const unsubscribeNativePlaybackFallback = subscribeNativePlaybackFallback((packetId, base64) => {
+      if (disposed || isOfflineRef.current || isVibrationOnlyRef.current) {
+        wipePacketById(packetId);
+        return;
+      }
+      enqueueBase64Audio(
+        base64,
+        'audio/mp4',
+        undefined,
+        () => setPlayingPacketId(packetId),
+        () => {
+          setPlayingPacketId((cur) => (cur === packetId ? null : cur));
+          wipePacketById(packetId);
+        },
+        () => setAudioAutoplayBlocked(true)
+      );
+    });
+
     const unsubscribeNativeAck = subscribeNativePacketAck((packetId) => {
       if (disposed) return;
       setAckedPacketIds((prev) => {
@@ -668,6 +687,7 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
       unsubscribeNativeStatus();
       unsubscribeNative();
       unsubscribeNativePlayback();
+      unsubscribeNativePlaybackFallback();
       unsubscribeNativeAck();
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {

@@ -5,9 +5,12 @@ import android.annotation.SuppressLint;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.view.KeyEvent;
@@ -26,7 +29,17 @@ public class MainActivity extends BridgeActivity {
     private static final int PERMISSIONS_REQUEST_CODE = 4401;
     private static final String PREFS_NAME = "mesh_chat_native_prefs";
     private static final String KEY_ASKED_BATTERY_OPT = "asked_battery_opt";
+    private static final long HARDWARE_PTT_HOLD_MS = 220L;
+
+    private final Handler pttHandler = new Handler(Looper.getMainLooper());
+    private int activeVolumeKey = 0;
     private boolean hardwarePttPressed = false;
+    private final Runnable startHoldPttRunnable = () -> {
+        if (activeVolumeKey != 0 && !hardwarePttPressed && MeshForegroundService.isRadioOnline()) {
+            hardwarePttPressed = true;
+            MeshBridgePlugin.emitHardwarePtt(true);
+        }
+    };
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -45,6 +58,14 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        try {
+            AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+            if (am != null && am.getMode() != AudioManager.MODE_NORMAL) {
+                am.setMode(AudioManager.MODE_NORMAL);
+            }
+        } catch (Exception ignored) {
+            // Ignore mode reset error
+        }
         if (MeshForegroundService.hasRequiredPermissions(this)) {
             startMeshServiceSafe(false);
         } else {
@@ -54,6 +75,8 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onPause() {
+        pttHandler.removeCallbacks(startHoldPttRunnable);
+        activeVolumeKey = 0;
         if (hardwarePttPressed) {
             hardwarePttPressed = false;
             MeshBridgePlugin.emitHardwarePtt(false);
@@ -69,16 +92,31 @@ public class MainActivity extends BridgeActivity {
                 == PackageManager.PERMISSION_GRANTED;
             if (micGranted && MeshForegroundService.isRadioOnline()) {
                 if (event.getAction() == KeyEvent.ACTION_DOWN) {
-                    if (event.getRepeatCount() == 0 && !hardwarePttPressed) {
-                        hardwarePttPressed = true;
-                        MeshBridgePlugin.emitHardwarePtt(true);
+                    if (event.getRepeatCount() == 0 && activeVolumeKey == 0) {
+                        activeVolumeKey = keyCode;
+                        pttHandler.removeCallbacks(startHoldPttRunnable);
+                        pttHandler.postDelayed(startHoldPttRunnable, HARDWARE_PTT_HOLD_MS);
                     }
                     return true;
                 }
                 if (event.getAction() == KeyEvent.ACTION_UP) {
-                    if (hardwarePttPressed) {
+                    pttHandler.removeCallbacks(startHoldPttRunnable);
+                    boolean wasPtt = hardwarePttPressed;
+                    activeVolumeKey = 0;
+                    if (wasPtt) {
                         hardwarePttPressed = false;
                         MeshBridgePlugin.emitHardwarePtt(false);
+                    } else {
+                        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+                        if (am != null) {
+                            am.adjustStreamVolume(
+                                AudioManager.STREAM_MUSIC,
+                                keyCode == KeyEvent.KEYCODE_VOLUME_UP
+                                    ? AudioManager.ADJUST_RAISE
+                                    : AudioManager.ADJUST_LOWER,
+                                AudioManager.FLAG_SHOW_UI
+                            );
+                        }
                     }
                     return true;
                 }

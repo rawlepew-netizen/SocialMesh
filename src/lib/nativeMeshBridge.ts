@@ -15,13 +15,20 @@ interface MeshBridgePlugin {
   }): Promise<void>;
   playNativeVoiceClip(options: {packetId: string; base64: string}): Promise<void>;
   stopNativePlayback(): Promise<void>;
-  captureNativePhoto(): Promise<{
+  startNativeVoiceRecording(): Promise<{
     ok: boolean;
-    base64?: string;
-    mimeType?: string;
-    cancelled?: boolean;
+    fallbackWeb?: boolean;
     error?: string;
   }>;
+  stopNativeVoiceRecording(): Promise<{
+    ok: boolean;
+    tooShort?: boolean;
+    base64?: string;
+    mimeType?: string;
+    durationMs?: number;
+    error?: string;
+  }>;
+  cancelNativeVoiceRecording(): Promise<void>;
   requestRadioAudioFocus(): Promise<void>;
   abandonRadioAudioFocus(): Promise<void>;
   shareApkSpore(): Promise<{ok: boolean; error?: string}>;
@@ -36,6 +43,14 @@ interface MeshBridgePlugin {
   addListener(
     eventName: 'nativePlaybackState',
     listenerFunc: (data: {packetId?: string; playing?: boolean}) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'nativePlaybackFallback',
+    listenerFunc: (data: {packetId?: string; base64?: string}) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'nativeMicLevel',
+    listenerFunc: (data: {level?: number}) => void
   ): Promise<PluginListenerHandle>;
   addListener(
     eventName: 'hardwarePtt',
@@ -299,34 +314,130 @@ export async function shareInstalledApkViaNativeBridge(): Promise<{
   }
 }
 
-export async function captureNativePhotoViaBridge(): Promise<{
+export async function startNativeVoiceRecordingViaBridge(): Promise<{
   handled: boolean;
   ok: boolean;
-  base64?: string;
-  mimeType?: string;
-  cancelled?: boolean;
+  fallbackWeb?: boolean;
   error?: string;
 }> {
   if (!MeshBridge) {
-    return {handled: false, ok: false};
+    return {handled: false, ok: false, fallbackWeb: true};
   }
   try {
-    const res = await MeshBridge.captureNativePhoto();
+    const res = await MeshBridge.startNativeVoiceRecording();
     return {
       handled: true,
       ok: Boolean(res?.ok),
-      base64: res?.base64,
-      mimeType: res?.mimeType,
-      cancelled: Boolean(res?.cancelled),
+      fallbackWeb: Boolean(res?.fallbackWeb),
       error: res?.error,
     };
   } catch (err) {
     return {
       handled: false,
       ok: false,
-      error: err instanceof Error ? err.message : 'Native camera error',
+      fallbackWeb: true,
+      error: err instanceof Error ? err.message : 'Native mic error',
     };
   }
+}
+
+export async function stopNativeVoiceRecordingViaBridge(): Promise<{
+  handled: boolean;
+  ok: boolean;
+  tooShort?: boolean;
+  base64?: string;
+  mimeType?: string;
+  durationMs?: number;
+  error?: string;
+}> {
+  if (!MeshBridge) {
+    return {handled: false, ok: false};
+  }
+  try {
+    const res = await MeshBridge.stopNativeVoiceRecording();
+    return {
+      handled: true,
+      ok: Boolean(res?.ok),
+      tooShort: Boolean(res?.tooShort),
+      base64: res?.base64,
+      mimeType: res?.mimeType,
+      durationMs: res?.durationMs,
+      error: res?.error,
+    };
+  } catch {
+    return {handled: false, ok: false};
+  }
+}
+
+export async function cancelNativeVoiceRecordingViaBridge(): Promise<void> {
+  if (!MeshBridge) return;
+  try {
+    await MeshBridge.cancelNativeVoiceRecording();
+  } catch {
+    // Ignore cancel error
+  }
+}
+
+export function subscribeNativeMicLevel(
+  onLevel: (level: number) => void
+): () => void {
+  if (!MeshBridge) return () => {};
+
+  let handle: PluginListenerHandle | null = null;
+  let cancelled = false;
+
+  MeshBridge.addListener('nativeMicLevel', (data) => {
+    if (typeof data?.level === 'number') {
+      onLevel(data.level);
+    }
+  })
+    .then((h) => {
+      if (cancelled) {
+        void h.remove();
+      } else {
+        handle = h;
+      }
+    })
+    .catch(() => {});
+
+  return () => {
+    cancelled = true;
+    if (handle) {
+      void handle.remove();
+      handle = null;
+    }
+  };
+}
+
+export function subscribeNativePlaybackFallback(
+  onFallback: (packetId: string, base64: string) => void
+): () => void {
+  if (!MeshBridge) return () => {};
+
+  let handle: PluginListenerHandle | null = null;
+  let cancelled = false;
+
+  MeshBridge.addListener('nativePlaybackFallback', (data) => {
+    if (data?.packetId && data?.base64) {
+      onFallback(data.packetId, data.base64);
+    }
+  })
+    .then((h) => {
+      if (cancelled) {
+        void h.remove();
+      } else {
+        handle = h;
+      }
+    })
+    .catch(() => {});
+
+  return () => {
+    cancelled = true;
+    if (handle) {
+      void handle.remove();
+      handle = null;
+    }
+  };
 }
 
 export function subscribeNativeHardwarePtt(

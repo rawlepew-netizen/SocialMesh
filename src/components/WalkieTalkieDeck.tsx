@@ -18,9 +18,12 @@ import {
 } from '../lib/audioRadio';
 import {compressAndStripExif} from '../lib/imageEncrypt';
 import {
-  captureNativePhotoViaBridge,
+  cancelNativeVoiceRecordingViaBridge,
   isNativeAndroidApp,
+  startNativeVoiceRecordingViaBridge,
+  stopNativeVoiceRecordingViaBridge,
   subscribeNativeHardwarePtt,
+  subscribeNativeMicLevel,
 } from '../lib/nativeMeshBridge';
 
 const MAX_PTT_MS = 20_000;
@@ -61,57 +64,140 @@ export const WalkieTalkieDeck: React.FC<WalkieTalkieDeckProps> = ({
   const recStartRef = useRef<number>(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const isRecordingRef = useRef(isRecording);
+  const wantRecordingRef = useRef(false);
+  const startingRef = useRef(false);
+  const recordingModeRef = useRef<'native' | 'web' | null>(null);
 
   useEffect(() => {
     isRecordingRef.current = isRecording;
   }, [isRecording]);
 
   useEffect(() => {
+    if (!isNativeAndroidApp()) return;
+    return subscribeNativeMicLevel((lvl) => {
+      if (isRecordingRef.current) {
+        setAudioLevel(lvl);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
     return () => {
+      wantRecordingRef.current = false;
       if (timerRef.current) clearInterval(timerRef.current);
       activeRecRef.current?.cancel();
+      if (isNativeAndroidApp()) {
+        void cancelNativeVoiceRecordingViaBridge();
+      }
     };
   }, []);
 
   const txDisabled = isRadioOffline;
 
   const finishRecording = useCallback(async () => {
-    if (!activeRecRef.current) return;
+    wantRecordingRef.current = false;
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
     }
-    const rec = activeRecRef.current;
-    activeRecRef.current = null;
+
+    const mode = recordingModeRef.current;
+    recordingModeRef.current = null;
+    isRecordingRef.current = false;
     setIsRecording(false);
     setAudioLevel(0);
 
-    const result = await rec.stop();
-    if (result) {
-      playPttRogerBeep(isVibrationOnly);
-      await onSendVoice(
-        result.base64,
-        result.mimeType,
-        Math.min(MAX_PTT_MS, result.durationMs)
-      );
+    if (mode === 'native') {
+      const res = await stopNativeVoiceRecordingViaBridge();
+      if (res.ok && res.base64) {
+        playPttRogerBeep(isVibrationOnly);
+        await onSendVoice(
+          res.base64,
+          res.mimeType || 'audio/mp4',
+          Math.min(MAX_PTT_MS, res.durationMs ?? 1000)
+        );
+      } else if (res.error && !res.tooShort) {
+        setMicError(res.error);
+      }
+      return;
+    }
+
+    if (mode === 'web' && activeRecRef.current) {
+      const rec = activeRecRef.current;
+      activeRecRef.current = null;
+      const result = await rec.stop();
+      if (result) {
+        playPttRogerBeep(isVibrationOnly);
+        await onSendVoice(
+          result.base64,
+          result.mimeType,
+          Math.min(MAX_PTT_MS, result.durationMs)
+        );
+      }
     }
   }, [isVibrationOnly, onSendVoice]);
 
   const beginRecording = useCallback(async () => {
-    if (txDisabled || isRecordingRef.current) return;
+    if (txDisabled || isRecordingRef.current || startingRef.current) return;
     setMicError(null);
-
-    if ('Notification' in window && Notification.permission === 'default') {
-      Notification.requestPermission().catch(() => {});
-    }
+    wantRecordingRef.current = true;
+    startingRef.current = true;
+    isRecordingRef.current = true;
+    recStartRef.current = Date.now();
+    setElapsedMs(0);
+    setIsRecording(true);
+    playPttStartBeep(isVibrationOnly);
 
     try {
-      const rec = await startWalkieRecording((lvl) => setAudioLevel(lvl));
-      activeRecRef.current = rec;
-      recStartRef.current = Date.now();
-      setElapsedMs(0);
-      setIsRecording(true);
-      playPttStartBeep(isVibrationOnly);
+      if (isNativeAndroidApp()) {
+        if (!isVibrationOnly) {
+          await new Promise((r) => setTimeout(r, 85));
+        }
+        if (!wantRecordingRef.current) {
+          isRecordingRef.current = false;
+          setIsRecording(false);
+          return;
+        }
+        const nativeRes = await startNativeVoiceRecordingViaBridge();
+        if (nativeRes.ok) {
+          if (!wantRecordingRef.current) {
+            await cancelNativeVoiceRecordingViaBridge();
+            isRecordingRef.current = false;
+            setIsRecording(false);
+            return;
+          }
+          recordingModeRef.current = 'native';
+        } else if (nativeRes.fallbackWeb) {
+          const rec = await startWalkieRecording((lvl) => setAudioLevel(lvl));
+          if (!wantRecordingRef.current) {
+            rec.cancel();
+            isRecordingRef.current = false;
+            setIsRecording(false);
+            return;
+          }
+          activeRecRef.current = rec;
+          recordingModeRef.current = 'web';
+        } else {
+          setMicError(nativeRes.error || 'Permiso de micrófono requerido para transmitir audio.');
+          wantRecordingRef.current = false;
+          isRecordingRef.current = false;
+          setIsRecording(false);
+          return;
+        }
+      } else {
+        if ('Notification' in window && Notification.permission === 'default') {
+          Notification.requestPermission().catch(() => {});
+        }
+        const rec = await startWalkieRecording((lvl) => setAudioLevel(lvl));
+        if (!wantRecordingRef.current) {
+          rec.cancel();
+          isRecordingRef.current = false;
+          setIsRecording(false);
+          return;
+        }
+        activeRecRef.current = rec;
+        recordingModeRef.current = 'web';
+      }
 
       if (timerRef.current) clearInterval(timerRef.current);
       timerRef.current = setInterval(() => {
@@ -125,7 +211,12 @@ export const WalkieTalkieDeck: React.FC<WalkieTalkieDeckProps> = ({
       }, 100);
     } catch {
       setMicError('Permiso de micrófono requerido para transmitir audio walkie-talkie.');
+      wantRecordingRef.current = false;
+      recordingModeRef.current = null;
+      isRecordingRef.current = false;
       setIsRecording(false);
+    } finally {
+      startingRef.current = false;
     }
   }, [txDisabled, isVibrationOnly, finishRecording]);
 
@@ -180,56 +271,40 @@ export const WalkieTalkieDeck: React.FC<WalkieTalkieDeckProps> = ({
     if (!isNativeAndroidApp()) return;
     return subscribeNativeHardwarePtt((pressed) => {
       if (pressed) {
-        if (!txDisabledRef.current && !isRecordingRef.current) {
+        if (!txDisabledRef.current && !isRecordingRef.current && !startingRef.current) {
           void beginRecRef.current();
         }
-      } else if (isRecordingRef.current) {
-        void finishRecRef.current();
+      } else {
+        wantRecordingRef.current = false;
+        if (recordingModeRef.current !== null || isRecordingRef.current) {
+          void finishRecRef.current();
+        }
       }
     });
   }, []);
 
-  const handlePttPointerDown = () => {
+  const handlePttPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (txDisabled) return;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore pointer capture restriction
+    }
     void beginRecording();
   };
 
   const handlePttPointerUp = () => {
-    if (isRecording) {
+    wantRecordingRef.current = false;
+    if (recordingModeRef.current !== null || isRecordingRef.current) {
       void finishRecording();
     }
   };
 
-  const handlePhotoClick = async () => {
+  const handlePhotoClick = () => {
     if (txDisabled || photoBusy) return;
     onSuppressFocusShield(true);
-
-    if (isNativeAndroidApp()) {
-      setPhotoBusy(true);
-      try {
-        const res = await captureNativePhotoViaBridge();
-        if (res.ok && res.base64) {
-          await onSendPhoto(res.base64, res.mimeType || 'image/jpeg', 45);
-          return;
-        }
-        if (res.handled && res.cancelled) {
-          return;
-        }
-        if (!res.handled) {
-          fileInputRef.current?.click();
-          setTimeout(() => onSuppressFocusShield(false), 4000);
-          return;
-        }
-        setMicError(res.error || 'No se pudo capturar la foto nativa.');
-      } finally {
-        setPhotoBusy(false);
-        onSuppressFocusShield(false);
-      }
-      return;
-    }
-
     fileInputRef.current?.click();
-    setTimeout(() => onSuppressFocusShield(false), 4000);
+    setTimeout(() => onSuppressFocusShield(false), 12000);
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -297,8 +372,8 @@ export const WalkieTalkieDeck: React.FC<WalkieTalkieDeckProps> = ({
             disabled={txDisabled}
             onPointerDown={handlePttPointerDown}
             onPointerUp={handlePttPointerUp}
-            onPointerLeave={handlePttPointerUp}
             onPointerCancel={handlePttPointerUp}
+            onLostPointerCapture={handlePttPointerUp}
             aria-label="Mantener pulsado para transmitir voz"
             className={`relative z-10 w-32 h-32 sm:w-36 sm:h-36 rounded-full border-4 flex flex-col items-center justify-center gap-1 select-none touch-none transition-all ${
               txDisabled
