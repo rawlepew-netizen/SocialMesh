@@ -29,9 +29,23 @@ interface MeshBridgePlugin {
     error?: string;
   }>;
   cancelNativeVoiceRecording(): Promise<void>;
+  startNativeNavigation(): Promise<void>;
+  stopNativeNavigation(): Promise<void>;
   requestRadioAudioFocus(): Promise<void>;
   abandonRadioAudioFocus(): Promise<void>;
   shareApkSpore(): Promise<{ok: boolean; error?: string}>;
+  shareGpxFile(options: {fileName: string; content: string}): Promise<{ok: boolean; error?: string}>;
+  getAppVersionInfo(): Promise<{versionName?: string; versionCode?: number; packageName?: string}>;
+  downloadAndInstallApk(options: {apkUrl: string}): Promise<{
+    ok: boolean;
+    needsInstallPermission?: boolean;
+    error?: string;
+  }>;
+  toggleSosFlashlight(options: {enabled: boolean}): Promise<{active: boolean; hardwareTorch: boolean}>;
+  transmitMorseFlashlight(options: {timings: number[]; loop: boolean}): Promise<{
+    active: boolean;
+    hardwareTorch: boolean;
+  }>;
   addListener(
     eventName: 'meshPacket',
     listenerFunc: (data: {packetJson?: string}) => void
@@ -60,6 +74,26 @@ interface MeshBridgePlugin {
     eventName: 'meshAck',
     listenerFunc: (data: {packetId?: string}) => void
   ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'navTelemetry',
+    listenerFunc: (data: Partial<NativeNavTelemetry>) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'apkUpdateProgress',
+    listenerFunc: (data: {percent?: number; downloadedBytes?: number; totalBytes?: number}) => void
+  ): Promise<PluginListenerHandle>;
+}
+
+export interface NativeNavTelemetry {
+  hasFix: boolean;
+  lat: number;
+  lng: number;
+  accuracyM: number;
+  altitudeM: number;
+  hasBarometer: boolean;
+  hasHeading: boolean;
+  headingDeg: number;
+  speedMps: number;
 }
 
 export interface NativeMeshStatus {
@@ -71,6 +105,8 @@ export interface NativeMeshStatus {
   bluetoothEnabled: boolean;
   locationEnabled: boolean;
   lastError: string;
+  cachedPackets: number;
+  radioOffline: boolean;
 }
 
 const MeshBridge = Capacitor.isNativePlatform()
@@ -100,6 +136,8 @@ function normalizeMeshStatus(data: Partial<NativeMeshStatus>): NativeMeshStatus 
     bluetoothEnabled: data.bluetoothEnabled !== false,
     locationEnabled: data.locationEnabled !== false,
     lastError: typeof data.lastError === 'string' ? data.lastError : '',
+    cachedPackets: typeof data.cachedPackets === 'number' ? data.cachedPackets : 0,
+    radioOffline: Boolean(data.radioOffline),
   };
 }
 
@@ -502,3 +540,199 @@ export function subscribeNativePacketAck(
   };
 }
 
+export async function startNativeNavigationViaBridge(): Promise<void> {
+  if (!MeshBridge) return;
+  try {
+    await MeshBridge.startNativeNavigation();
+  } catch {
+    // Ignore native navigation error
+  }
+}
+
+export async function stopNativeNavigationViaBridge(): Promise<void> {
+  if (!MeshBridge) return;
+  try {
+    await MeshBridge.stopNativeNavigation();
+  } catch {
+    // Ignore stop error
+  }
+}
+
+export function subscribeNativeNavTelemetry(
+  onTelemetry: (data: NativeNavTelemetry) => void
+): () => void {
+  if (!MeshBridge) return () => {};
+
+  let handle: PluginListenerHandle | null = null;
+  let cancelled = false;
+
+  MeshBridge.addListener('navTelemetry', (data) => {
+    if (!data) return;
+    onTelemetry({
+      hasFix: Boolean(data.hasFix),
+      lat: typeof data.lat === 'number' ? data.lat : 0,
+      lng: typeof data.lng === 'number' ? data.lng : 0,
+      accuracyM: typeof data.accuracyM === 'number' ? data.accuracyM : 999,
+      altitudeM: typeof data.altitudeM === 'number' ? data.altitudeM : 0,
+      hasBarometer: Boolean(data.hasBarometer),
+      hasHeading: Boolean(data.hasHeading),
+      headingDeg: typeof data.headingDeg === 'number' ? data.headingDeg : 0,
+      speedMps: typeof data.speedMps === 'number' ? data.speedMps : 0,
+    });
+  })
+    .then((h) => {
+      if (cancelled) {
+        void h.remove();
+      } else {
+        handle = h;
+      }
+    })
+    .catch(() => {});
+
+  return () => {
+    cancelled = true;
+    if (handle) {
+      void handle.remove();
+      handle = null;
+    }
+  };
+}
+
+export async function shareGpxViaBridge(
+  fileName: string,
+  content: string
+): Promise<{handled: boolean; ok: boolean; error?: string}> {
+  if (!MeshBridge) {
+    return {handled: false, ok: false};
+  }
+  try {
+    const res = await MeshBridge.shareGpxFile({fileName, content});
+    return {handled: true, ok: Boolean(res?.ok), error: res?.error};
+  } catch {
+    return {handled: false, ok: false};
+  }
+}
+
+export async function toggleSosTorchViaBridge(
+  enabled: boolean
+): Promise<{handled: boolean; active: boolean; hardwareTorch: boolean}> {
+  if (!MeshBridge) {
+    return {handled: false, active: false, hardwareTorch: false};
+  }
+  try {
+    const res = await MeshBridge.toggleSosFlashlight({enabled});
+    return {
+      handled: true,
+      active: Boolean(res?.active),
+      hardwareTorch: Boolean(res?.hardwareTorch),
+    };
+  } catch {
+    return {handled: false, active: false, hardwareTorch: false};
+  }
+}
+
+export async function startNativeMorseTorchViaBridge(
+  timings: number[],
+  loop: boolean
+): Promise<{handled: boolean; active: boolean; hardwareTorch: boolean}> {
+  if (!MeshBridge) {
+    return {handled: false, active: false, hardwareTorch: false};
+  }
+  try {
+    const res = await MeshBridge.transmitMorseFlashlight({timings, loop});
+    return {
+      handled: true,
+      active: Boolean(res?.active),
+      hardwareTorch: Boolean(res?.hardwareTorch),
+    };
+  } catch {
+    return {handled: false, active: false, hardwareTorch: false};
+  }
+}
+
+export async function stopNativeMorseTorchViaBridge(): Promise<void> {
+  if (!MeshBridge) return;
+  try {
+    await MeshBridge.transmitMorseFlashlight({timings: [], loop: false});
+  } catch {
+    // Ignore stop torch error
+  }
+}
+
+export async function getNativeAppVersionInfo(): Promise<{
+  versionName: string;
+  versionCode: number;
+  packageName: string;
+} | null> {
+  if (!MeshBridge) return null;
+  try {
+    const info = await MeshBridge.getAppVersionInfo();
+    return {
+      versionName: typeof info?.versionName === 'string' ? info.versionName : '1.0',
+      versionCode: typeof info?.versionCode === 'number' ? info.versionCode : 1,
+      packageName: typeof info?.packageName === 'string' ? info.packageName : 'com.bygrind.meshchat',
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function downloadAndInstallApkViaBridge(apkUrl: string): Promise<{
+  handled: boolean;
+  ok: boolean;
+  needsInstallPermission?: boolean;
+  error?: string;
+}> {
+  if (!MeshBridge) {
+    return {handled: false, ok: false};
+  }
+  try {
+    const res = await MeshBridge.downloadAndInstallApk({apkUrl});
+    return {
+      handled: true,
+      ok: Boolean(res?.ok),
+      needsInstallPermission: Boolean(res?.needsInstallPermission),
+      error: res?.error,
+    };
+  } catch (err) {
+    return {
+      handled: true,
+      ok: false,
+      error: err instanceof Error ? err.message : 'Error descargando APK',
+    };
+  }
+}
+
+export function subscribeApkUpdateProgress(
+  onProgress: (percent: number, downloadedBytes: number, totalBytes: number) => void
+): () => void {
+  if (!MeshBridge) return () => {};
+
+  let handle: PluginListenerHandle | null = null;
+  let cancelled = false;
+
+  MeshBridge.addListener('apkUpdateProgress', (data) => {
+    if (!data) return;
+    onProgress(
+      typeof data.percent === 'number' ? data.percent : 0,
+      typeof data.downloadedBytes === 'number' ? data.downloadedBytes : 0,
+      typeof data.totalBytes === 'number' ? data.totalBytes : 0
+    );
+  })
+    .then((h) => {
+      if (cancelled) {
+        void h.remove();
+      } else {
+        handle = h;
+      }
+    })
+    .catch(() => {});
+
+  return () => {
+    cancelled = true;
+    if (handle) {
+      void handle.remove();
+      handle = null;
+    }
+  };
+}

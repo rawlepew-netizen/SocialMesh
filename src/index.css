@@ -1,8 +1,7 @@
 @import "tailwindcss";
-@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-display: "Oswald", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
@@ -11,12 +10,25 @@
   html,
   body {
     font-family: var(--font-sans);
-    background-color: #0c0e0d;
-    color: #f2f4f2;
+    background-color: #060518;
+    color: #f8f7ff;
+    color-scheme: dark;
     overscroll-behavior-y: contain;
   }
 
-  /* Anti-capture & anti-selection hardening on sensitive radio workspace */
+  /* Deep festival canvas with clean diagonal neon-capsule texture inspired by the user's artwork (no watermark) */
+  .festival-canvas {
+    background-color: #060518;
+    background-image:
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240' viewBox='0 0 240 240'%3E%3Cg transform='rotate(45 120 120)' opacity='0.09'%3E%3Crect x='-20' y='18' width='120' height='12' rx='6' fill='%23FF1E7A'/%3E%3Crect x='116' y='18' width='22' height='12' rx='6' fill='%2300E5FF'/%3E%3Crect x='152' y='18' width='90' height='12' rx='6' fill='%235B4BFF'/%3E%3Crect x='12' y='54' width='84' height='10' rx='5' fill='%2319F59E'/%3E%3Crect x='112' y='54' width='64' height='10' rx='5' fill='%23FFB800'/%3E%3Crect x='192' y='54' width='40' height='10' rx='5' fill='%23FF1E7A'/%3E%3Crect x='-10' y='92' width='56' height='14' rx='7' fill='%2300E5FF'/%3E%3Crect x='62' y='92' width='118' height='14' rx='7' fill='%235B4BFF'/%3E%3Crect x='196' y='92' width='54' height='14' rx='7' fill='%2319F59E'/%3E%3Crect x='24' y='132' width='96' height='10' rx='5' fill='%23FFB800'/%3E%3Crect x='134' y='132' width='20' height='10' rx='5' fill='%23FF1E7A'/%3E%3Crect x='168' y='132' width='78' height='10' rx='5' fill='%2300E5FF'/%3E%3Crect x='-16' y='170' width='110' height='12' rx='6' fill='%2319F59E'/%3E%3Crect x='108' y='170' width='86' height='12' rx='6' fill='%23FF1E7A'/%3E%3Crect x='208' y='170' width='26' height='12' rx='6' fill='%23FFB800'/%3E%3Crect x='18' y='208' width='72' height='10' rx='5' fill='%235B4BFF'/%3E%3Crect x='106' y='208' width='98' height='10' rx='5' fill='%2300E5FF'/%3E%3C/g%3E%3C/svg%3E"),
+      radial-gradient(circle at 8% 3%, rgba(255, 30, 122, 0.2), transparent 36%),
+      radial-gradient(circle at 92% 6%, rgba(0, 229, 255, 0.18), transparent 34%),
+      radial-gradient(circle at 18% 76%, rgba(91, 75, 255, 0.2), transparent 40%),
+      radial-gradient(circle at 88% 92%, rgba(25, 245, 158, 0.13), transparent 36%);
+    background-size: 240px 240px, 100% 100%, 100% 100%, 100% 100%, 100% 100%;
+    background-attachment: fixed;
+  }
+
   .shield-protected {
     user-select: none;
     -webkit-user-select: none;
@@ -31,23 +43,77 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+
+  .pb-safe {
+    padding-bottom: max(0.35rem, env(safe-area-inset-bottom));
+  }
 }
 
-@keyframes meshBlinkGrayBlue {
+@keyframes meshBlinkSearching {
   0%, 100% {
-    color: #7c8780;
-    border-color: rgba(124, 135, 128, 0.35);
-    background-color: rgba(20, 24, 22, 0.92);
+    color: #9e97ce;
+    border-color: #2b2568;
+    background-color: #0e0c2b;
   }
   50% {
-    color: #38bdf8;
-    border-color: rgba(56, 189, 248, 0.65);
-    background-color: rgba(56, 189, 248, 0.16);
+    color: #00e5ff;
+    border-color: #00e5ff;
+    background-color: rgba(0, 229, 255, 0.16);
   }
 }
 
 .mesh-blink-gray-blue {
-  animation: meshBlinkGrayBlue 1.4s ease-in-out infinite;
+  animation: meshBlinkSearching 1.4s ease-in-out infinite;
+}
+
+@keyframes flameZonePulse {
+  0%, 100% {
+    transform: translate(-50%, -50%) scale(0.95);
+    opacity: 0.72;
+  }
+  50% {
+    transform: translate(-50%, -50%) scale(1.07);
+    opacity: 0.96;
+  }
+}
+
+@keyframes flameFlicker {
+  0%, 100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-2px) scale(1.08);
+  }
+}
+
+@keyframes crownFloat {
+  0%, 100% {
+    transform: translateY(0) rotate(-3deg) scale(1);
+  }
+  50% {
+    transform: translateY(-3px) rotate(3deg) scale(1.09);
+  }
+}
+
+.flame-zone-aura {
+  animation: flameZonePulse 2.4s ease-in-out infinite;
+}
+
+.flame-symbol-flicker {
+  animation: flameFlicker 1.35s ease-in-out infinite;
+}
+
+.crown-float {
+  animation: crownFloat 1.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mesh-blink-gray-blue,
+  .flame-zone-aura,
+  .flame-symbol-flicker,
+  .crown-float {
+    animation: none;
+  }
 }
 
 /* Block printing / print-to-PDF capture */
@@ -56,7 +122,7 @@
     display: none !important;
   }
   body::after {
-    content: "Captura bloqueada — mesh chat · bygrind";
+    content: "Captura bloqueada — social mesh · bygrind";
     display: block;
     font-family: sans-serif;
     padding: 3rem;
@@ -64,7 +130,7 @@
   }
 }
 
-/* Custom subtle tactical scrollbars */
+/* Custom neon cobalt scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -73,9 +139,9 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 158, 151, 0.22);
+  background: rgba(91, 75, 255, 0.4);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 158, 151, 0.4);
+  background: rgba(255, 30, 122, 0.6);
 }

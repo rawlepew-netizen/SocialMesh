@@ -136,8 +136,8 @@ public final class NativeRadioRecorder {
             mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
             mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
             mr.setAudioChannels(1);
-            mr.setAudioSamplingRate(44100);
-            mr.setAudioEncodingBitRate(48000);
+            mr.setAudioSamplingRate(16000);
+            mr.setAudioEncodingBitRate(20000);
             mr.setMaxDuration(MAX_DURATION_MS);
             mr.setOutputFile(candidateFile.getAbsolutePath());
             mr.prepare();

@@ -5,7 +5,12 @@ on:
     branches:
       - main
       - master
+    tags:
+      - 'v*'
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-apk:
@@ -29,9 +34,18 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund --legacy-peer-deps
 
+      - name: Sync APK Version on Tagged Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          RUN_NUM="${GITHUB_RUN_NUMBER:-1}"
+          sed -i "s/versionCode .*/versionCode ${RUN_NUM}/" android/app/build.gradle
+          sed -i "s/versionName \".*\"/versionName \"${TAG_VER}\"/" android/app/build.gradle
+
       - name: Build web bundle
         env:
           VITE_MESH_RELAY_URL: ${{ vars.VITE_MESH_RELAY_URL }}
+          VITE_GITHUB_REPO: ${{ github.repository }}
         run: npm run build
 
       - name: Sync Capacitor Android
@@ -91,3 +105,15 @@ jobs:
           name: mesh-chat-android-release-apk
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
+
+      - name: Publish GitHub Release APK on Tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          fail_on_unmatched_files: false
+          files: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/build/outputs/apk/release/app-release.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

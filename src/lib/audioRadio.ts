@@ -159,6 +159,25 @@ export function triggerVibrationOnlyPulse(isAmber: boolean): void {
   }
 }
 
+export function triggerRadarProximityPulse(distanceM: number): void {
+  if (typeof navigator === 'undefined' || !('vibrate' in navigator)) return;
+  try {
+    const ms = distanceM <= 8 ? 110 : distanceM <= 18 ? 85 : distanceM <= 35 ? 65 : 50;
+    navigator.vibrate(ms);
+  } catch {
+    // Ignore vibration rejection
+  }
+}
+
+export function triggerSpotDoubleVibration(): void {
+  if (typeof navigator === 'undefined' || !('vibrate' in navigator)) return;
+  try {
+    navigator.vibrate([140, 95, 155]);
+  } catch {
+    // Ignore vibration rejection
+  }
+}
+
 export interface ActiveRecording {
   stop: () => Promise<{base64: string; mimeType: string; durationMs: number} | null>;
   cancel: () => void;
@@ -218,9 +237,15 @@ export async function startWalkieRecording(
 
   let recorder: MediaRecorder;
   try {
-    recorder = mimeType ? new MediaRecorder(stream, {mimeType}) : new MediaRecorder(stream);
+    recorder = mimeType
+      ? new MediaRecorder(stream, {mimeType, audioBitsPerSecond: 20000})
+      : new MediaRecorder(stream, {audioBitsPerSecond: 20000});
   } catch {
-    recorder = new MediaRecorder(stream);
+    try {
+      recorder = mimeType ? new MediaRecorder(stream, {mimeType}) : new MediaRecorder(stream);
+    } catch {
+      recorder = new MediaRecorder(stream);
+    }
   }
   const chunks: BlobPart[] = [];
   const startedAt = Date.now();
@@ -349,7 +374,7 @@ export async function playBase64Audio(
     try {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: `Transmisión de ${meta.senderCallsign}`,
-        artist: 'mesh chat · bygrind',
+        artist: 'social mesh · bygrind',
         album: meta.bandLabel,
       });
     } catch {

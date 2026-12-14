@@ -257,11 +257,35 @@ async function startServer() {
         if (!isValidBandId(rawPkt.bandId)) return;
         // Enforce single-band transmission: node can only transmit on its currently active band
         if (rawPkt.bandId !== client.node.bandId) return;
-        if (rawPkt.kind !== 'voice' && rawPkt.kind !== 'photo' && rawPkt.kind !== 'amber') return;
+        if (
+          rawPkt.kind !== 'voice' &&
+          rawPkt.kind !== 'photo' &&
+          rawPkt.kind !== 'amber' &&
+          rawPkt.kind !== 'route' &&
+          rawPkt.kind !== 'waypoint' &&
+          rawPkt.kind !== 'chat' &&
+          rawPkt.kind !== 'presence' &&
+          rawPkt.kind !== 'radar_req' &&
+          rawPkt.kind !== 'radar_accept' &&
+          rawPkt.kind !== 'radar_reject' &&
+          rawPkt.kind !== 'radar_pos' &&
+          rawPkt.kind !== 'radar_stop' &&
+          rawPkt.kind !== 'spot' &&
+          rawPkt.kind !== 'spot_react' &&
+          !(rawPkt.kind === 'beacon' && isPrivateBandId(rawPkt.bandId))
+        ) {
+          return;
+        }
+
+        const approxPayloadLen =
+          (typeof rawPkt.ciphertext === 'string' ? rawPkt.ciphertext.length : 0) +
+          (typeof rawPkt.plainPayload === 'string' ? rawPkt.plainPayload.length : 0);
+        if (approxPayloadLen > 450_000) return;
 
         if (ephemeralPackets.has(rawPkt.id)) return;
 
-        const ttlSeconds = Math.min(180, Math.max(10, Number(rawPkt.ttlSeconds) || 45));
+        const maxAllowedTtl = rawPkt.kind === 'chat' ? 1800 : rawPkt.kind === 'spot' ? 900 : 300;
+        const ttlSeconds = Math.min(maxAllowedTtl, Math.max(10, Number(rawPkt.ttlSeconds) || 45));
         const now = Date.now();
         const packet: MeshPacket = {
           id: rawPkt.id,
@@ -274,7 +298,7 @@ async function startServer() {
           ttlSeconds,
           hops: Math.max(1, Number(rawPkt.hops) || 1),
           relayPath: Array.isArray(rawPkt.relayPath)
-            ? rawPkt.relayPath.slice(0, 6).map(String)
+            ? rawPkt.relayPath.slice(0, 7).map(String)
             : [client.node.callsign],
           encrypted: Boolean(rawPkt.encrypted),
           iv: typeof rawPkt.iv === 'string' ? rawPkt.iv : undefined,
@@ -305,6 +329,47 @@ async function startServer() {
       ok: true,
       mode: 'ephemeral-ram-mesh',
     });
+  });
+
+  // Clean GitHub-ready source ZIP (excludes node_modules, dist, .gradle, build artifacts)
+  app.get('/api/project-zip', async (_req, res) => {
+    try {
+      const {execFile} = await import('child_process');
+      const fs = await import('fs');
+      const zipPath = '/tmp/social-mesh-github.zip';
+      const pyScript = [
+        'import os, zipfile',
+        'root = os.getcwd()',
+        `out = ${JSON.stringify('/tmp/social-mesh-github.zip')}`,
+        "skip_dirs = {'node_modules', 'dist', 'dev-dist', '.git', '.aistudio', '.gradle', 'build', 'coverage', 'capacitor-cordova-android-plugins'}",
+        "skip_rel_prefixes = ('android/app/src/main/assets/public',)",
+        "with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:",
+        '  for dp, dns, fns in os.walk(root):',
+        '    dns[:] = [d for d in dns if d not in skip_dirs]',
+        '    rel_dir = os.path.relpath(dp, root)',
+        "    if any(rel_dir == p or rel_dir.startswith(p + '/') for p in skip_rel_prefixes): continue",
+        '    for f in fns:',
+        "      if f.endswith('.zip') or f.endswith('.log') or f == '.DS_Store': continue",
+        '      full = os.path.join(dp, f)',
+        '      rel = os.path.relpath(full, root)',
+        '      zf.write(full, rel)',
+      ].join('\n');
+
+      await new Promise<void>((resolve, reject) => {
+        execFile('python3', ['-c', pyScript], {cwd: __dirname}, (err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+
+      if (!fs.existsSync(zipPath)) {
+        res.status(500).json({error: 'No se pudo generar el archivo ZIP.'});
+        return;
+      }
+      res.download(zipPath, 'social-mesh-github.zip');
+    } catch {
+      res.status(500).json({error: 'Error generando el archivo ZIP.'});
+    }
   });
 
   if (process.env.NODE_ENV === 'production') {

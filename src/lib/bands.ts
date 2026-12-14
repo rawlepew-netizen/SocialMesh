@@ -1,11 +1,4 @@
-export type PresetBandId =
-  | 'public'
-  | 'band-01'
-  | 'band-02'
-  | 'band-03'
-  | 'band-04'
-  | 'band-05'
-  | 'band-06';
+export type PresetBandId = 'public';
 
 export type PrivateBandId = `priv-${string}`;
 export type BandId = PresetBandId | PrivateBandId;
@@ -33,17 +26,11 @@ export const BANDS: BandSpec[] = [
     id: 'public',
     channelNumber: 0,
     name: 'Pública',
-    codename: 'Canal Abierto',
-    frequency: '446.0062 MHz',
+    codename: 'Zona Abierta',
+    frequency: 'Red Local',
     encrypted: false,
-    cipherLabel: 'Abierta · Sin cifrado',
+    cipherLabel: 'Abierta · Todos cerca',
   },
-  { id: 'band-01', channelNumber: 1, name: 'Banda 01', codename: 'Alfa', frequency: '462.5625 MHz', encrypted: true, cipherLabel: 'AES-256-GCM' },
-  { id: 'band-02', channelNumber: 2, name: 'Banda 02', codename: 'Bravo', frequency: '462.5875 MHz', encrypted: true, cipherLabel: 'AES-256-GCM' },
-  { id: 'band-03', channelNumber: 3, name: 'Banda 03', codename: 'Charlie', frequency: '462.6125 MHz', encrypted: true, cipherLabel: 'AES-256-GCM' },
-  { id: 'band-04', channelNumber: 4, name: 'Banda 04', codename: 'Delta', frequency: '462.6375 MHz', encrypted: true, cipherLabel: 'AES-256-GCM' },
-  { id: 'band-05', channelNumber: 5, name: 'Banda 05', codename: 'Eco', frequency: '462.6625 MHz', encrypted: true, cipherLabel: 'AES-256-GCM' },
-  { id: 'band-06', channelNumber: 6, name: 'Banda 06', codename: 'Foxtrot', frequency: '462.6875 MHz', encrypted: true, cipherLabel: 'AES-256-GCM' },
 ];
 
 export function isPrivateBandId(id: string): id is PrivateBandId {
@@ -51,12 +38,11 @@ export function isPrivateBandId(id: string): id is PrivateBandId {
 }
 
 export function isValidBandId(id: string): id is BandId {
-  return BANDS.some((b) => b.id === id) || isPrivateBandId(id);
+  return id === 'public' || isPrivateBandId(id);
 }
 
 export function getBandSpec(bandId: BandId, privateBands: PrivateBandConfig[] = []): BandSpec {
-  const preset = BANDS.find((b) => b.id === bandId);
-  if (preset) return preset;
+  if (bandId === 'public') return BANDS[0];
 
   const priv = privateBands.find((p) => p.bandId === bandId);
   if (priv) {
@@ -64,8 +50,8 @@ export function getBandSpec(bandId: BandId, privateBands: PrivateBandConfig[] = 
       id: priv.bandId,
       channelNumber: 99,
       name: priv.shortName,
-      codename: 'Privada Oculta',
-      frequency: 'AES-256 Clave',
+      codename: 'Privada · QR',
+      frequency: 'AES-256',
       encrypted: true,
       cipherLabel: 'AES-256-GCM · Privada',
       isPrivate: true,
@@ -76,45 +62,41 @@ export function getBandSpec(bandId: BandId, privateBands: PrivateBandConfig[] = 
 }
 
 export const TACTICAL_COLORS = [
-  'Rojo',
-  'Ámbar',
-  'Cobalto',
-  'Esmeralda',
-  'Grafito',
-  'Ocre',
-  'Carmesí',
-  'Níquel',
+  'Neón',
+  'Fucsia',
   'Cian',
-  'Titanio',
-  'Bronce',
-  'Obsidiana',
-  'Oliva',
-  'Índigo',
+  'Lima',
+  'Violeta',
   'Coral',
-  'Plata',
+  'Ámbar',
+  'Índigo',
   'Turquesa',
-  'Ceniza',
+  'Menta',
+  'Solar',
+  'Lila',
+  'Flúor',
+  'Magenta',
+  'Zafiro',
+  'Bruma',
 ];
 
 export const TACTICAL_OBJECTS = [
-  'Brújula',
-  'Halcón',
-  'Yunque',
-  'Farol',
-  'Ancla',
-  'Prisma',
-  'Reloj',
-  'Cuervo',
-  'Lobo',
-  'Escudo',
-  'Nexo',
-  'Vértice',
-  'Radar',
-  'Daga',
-  'Búho',
   'Faro',
-  'Espora',
-  'Rotor',
+  'Prisma',
+  'Eco',
+  'Cometa',
+  'Pulso',
+  'Zorro',
+  'Búho',
+  'Lobo',
+  'Destello',
+  'Chispa',
+  'Nexo',
+  'Astro',
+  'Onda',
+  'Vórtice',
+  'Brisa',
+  'Estela',
 ];
 
 export function generateColorObjectCallsign(takenLower: Set<string>, seedString: string): string {
@@ -140,10 +122,25 @@ export function generateColorObjectCallsign(takenLower: Set<string>, seedString:
     }
     suffix++;
   }
-  return `Nodo-${seedString.slice(-4).toUpperCase()}`;
+  return `Eco-${seedString.slice(-4).toUpperCase()}`;
 }
 
-export type PacketKind = 'voice' | 'photo' | 'amber';
+export type PacketKind =
+  | 'voice'
+  | 'photo'
+  | 'amber'
+  | 'route'
+  | 'waypoint'
+  | 'beacon'
+  | 'chat'
+  | 'presence'
+  | 'radar_req'
+  | 'radar_accept'
+  | 'radar_reject'
+  | 'radar_pos'
+  | 'radar_stop'
+  | 'spot'
+  | 'spot_react';
 
 export interface MeshNode {
   deviceId: string;

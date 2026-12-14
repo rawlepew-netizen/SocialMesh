@@ -18,15 +18,6 @@ import javax.crypto.spec.SecretKeySpec;
 public final class NativeBandCrypto {
     private static final Map<String, String> PRESET_SEEDS = new HashMap<>();
 
-    static {
-        PRESET_SEEDS.put("band-01", "bygrind::mesh-chat::band-cipher::band-01::ch-1::462.5625 MHz");
-        PRESET_SEEDS.put("band-02", "bygrind::mesh-chat::band-cipher::band-02::ch-2::462.5875 MHz");
-        PRESET_SEEDS.put("band-03", "bygrind::mesh-chat::band-cipher::band-03::ch-3::462.6125 MHz");
-        PRESET_SEEDS.put("band-04", "bygrind::mesh-chat::band-cipher::band-04::ch-4::462.6375 MHz");
-        PRESET_SEEDS.put("band-05", "bygrind::mesh-chat::band-cipher::band-05::ch-5::462.6625 MHz");
-        PRESET_SEEDS.put("band-06", "bygrind::mesh-chat::band-cipher::band-06::ch-6::462.6875 MHz");
-    }
-
     private NativeBandCrypto() {}
 
     public static Map<String, String> buildPrivateBandSeeds(String privateBandsJson) {

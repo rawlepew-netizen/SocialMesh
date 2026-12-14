@@ -1,5 +1,5 @@
 import React, {useEffect} from 'react';
-import {AlertTriangle, ShieldAlert} from 'lucide-react';
+import {Zap} from 'lucide-react';
 import type {DecodedMessage} from '../hooks/useMeshNetwork';
 
 interface EphemeralPushOverlayProps {
@@ -42,14 +42,14 @@ export const EphemeralPushOverlay: React.FC<EphemeralPushOverlayProps> = ({
       <div
         role="alertdialog"
         aria-modal="true"
-        aria-label="Alerta urgente"
+        aria-label="Zumbido rápido"
         onClick={() => onDismiss(packet.id)}
         onContextMenu={(e) => e.preventDefault()}
-        className="shield-protected fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm select-none cursor-pointer"
+        className="shield-protected fixed inset-0 z-50 flex items-center justify-center bg-[#06030E]/88 p-4 backdrop-blur-sm select-none cursor-pointer"
       >
-        <div className="w-full max-w-lg rounded-3xl border-2 border-red-400/90 bg-gradient-to-br from-red-700 via-red-800 to-red-950 p-6 sm:p-8 shadow-2xl text-white space-y-6">
+        <div className="w-full max-w-lg rounded-3xl border-2 border-[#FF2E97] bg-gradient-to-br from-[#3D0D3B] via-[#210935] to-[#3B170A] p-6 sm:p-8 shadow-[0_0_56px_rgba(255,46,151,0.45)] text-white space-y-6">
           <div className="min-w-0">
-            <div className="text-sm font-semibold text-red-100/95 truncate">
+            <div className="text-sm font-bold text-[#FFAED6] truncate">
               {packet.senderCallsign}
             </div>
           </div>
@@ -59,8 +59,8 @@ export const EphemeralPushOverlay: React.FC<EphemeralPushOverlayProps> = ({
           </p>
 
           <div className="pt-2 flex items-center justify-center">
-            <div className="w-16 h-16 rounded-2xl bg-red-950/70 border border-red-300/60 flex items-center justify-center shadow-inner">
-              <AlertTriangle className="w-10 h-10 text-red-200 stroke-[2.4]" />
+            <div className="w-16 h-16 rounded-2xl bg-[#FF2E97]/20 border border-[#FF9F2E]/75 flex items-center justify-center shadow-[0_0_24px_rgba(255,159,46,0.35)]">
+              <Zap className="w-9 h-9 text-[#FFBE4F] stroke-[2.4]" />
             </div>
           </div>
         </div>
@@ -81,11 +81,11 @@ export const EphemeralPushOverlay: React.FC<EphemeralPushOverlayProps> = ({
         aria-label="Foto efímera"
         onClick={() => onDismiss(packet.id)}
         onContextMenu={(e) => e.preventDefault()}
-        className="shield-protected fixed inset-0 z-50 flex flex-col justify-between bg-[#090B0A]/95 p-4 sm:p-6 backdrop-blur-sm select-none cursor-pointer"
+        className="shield-protected fixed inset-0 z-50 flex flex-col justify-between bg-[#06030E]/95 p-4 sm:p-6 backdrop-blur-sm select-none cursor-pointer"
       >
         <div className="max-w-3xl w-full mx-auto flex items-center justify-between gap-3 pt-1">
           <div className="min-w-0">
-            <div className="text-sm font-semibold text-[#F2F4F2] truncate">
+            <div className="text-sm font-bold text-[#F7F4FF] truncate">
               {packet.senderCallsign}
             </div>
           </div>
@@ -93,7 +93,7 @@ export const EphemeralPushOverlay: React.FC<EphemeralPushOverlayProps> = ({
 
         <div className="flex-1 flex items-center justify-center my-3 overflow-hidden">
           {imgSrc ? (
-            <div className="relative max-w-3xl w-full flex items-center justify-center rounded-2xl overflow-hidden border border-[#2C352F] bg-[#0C0E0D]">
+            <div className="relative max-w-3xl w-full flex items-center justify-center rounded-2xl overflow-hidden border border-[#3B2878] bg-[#0B061A]">
               <img
                 src={imgSrc}
                 alt="Foto efímera"
@@ -104,11 +104,11 @@ export const EphemeralPushOverlay: React.FC<EphemeralPushOverlayProps> = ({
                 <span className="text-[10px] font-mono text-white/75 tracking-wider">
                   {selfCallsign}
                 </span>
-                <ShieldAlert className="w-3.5 h-3.5 text-red-400/80" />
+                <span className="text-[10px] font-mono text-[#00E5FF]">Solo 1 vista</span>
               </div>
             </div>
           ) : (
-            <div className="text-sm text-red-300">
+            <div className="text-sm text-[#FF7A87]">
               No se pudo descifrar la imagen en esta banda.
             </div>
           )}

@@ -87,7 +87,7 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "revision": "a174142f7df4b3901941629a230dba2b"
   }, {
     "url": "index.html",
-    "revision": "586a423ae7b5cece3301a3fc3b44adb4"
+    "revision": "7d60a6a3a0c06f8a227c462dc8c26807"
   }, {
     "url": "icon.svg",
     "revision": "8c2fdeb7d0360d8d61af6129801f236f"
@@ -98,10 +98,10 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "url": "assets/workbox-window.prod.es5-Bd17z0YL.js",
     "revision": null
   }, {
-    "url": "assets/index-CZmICIpH.js",
+    "url": "assets/index-p0ImZaOf.js",
     "revision": null
   }, {
-    "url": "assets/index-CDiivOAZ.css",
+    "url": "assets/index-DOXi4sxN.css",
     "revision": null
   }, {
     "url": "assets/aistudio/Screenshot_20261128-235337_c1dfca58.png",
@@ -138,7 +138,7 @@ define(['./workbox-7e5eb42b'], (function (workbox) { 'use strict';
     "revision": "d388d82e4c1b8e73d38f02c1ec48fd88"
   }, {
     "url": "manifest.webmanifest",
-    "revision": "6304c2b88af527f22e481fe53b0c453c"
+    "revision": "df6c66985460f24950a251af136a36b7"
   }], {});
   workbox.cleanupOutdatedCaches();
   workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("index.html"), {

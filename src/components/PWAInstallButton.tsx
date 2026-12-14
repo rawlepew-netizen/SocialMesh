@@ -15,10 +15,10 @@ export const PWAInstallButton: React.FC = () => {
       <button
         type="button"
         onClick={() => void install()}
-        className="min-h-[40px] px-3.5 py-2 rounded-lg bg-amber-500 text-[#0C0E0D] text-xs font-semibold hover:bg-amber-400 active:scale-[0.98] transition-all flex items-center gap-2 whitespace-nowrap shrink-0"
+        className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#BFFF00] hover:bg-[#CCF533] text-[#080412] text-xs font-extrabold active:scale-[0.98] transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
       >
-        <Download className="w-4 h-4 shrink-0" />
-        <span>Instalar App</span>
+        <Download className="w-3.5 h-3.5 shrink-0" />
+        <span>Instalar</span>
       </button>
     );
   }
@@ -29,37 +29,37 @@ export const PWAInstallButton: React.FC = () => {
         <button
           type="button"
           onClick={() => setShowIOSGuide(true)}
-          className="min-h-[40px] px-3 py-2 rounded-lg border border-[#2C352F] bg-[#161A18] text-[#F2F4F2] text-xs font-medium hover:bg-[#1E2420] transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          className="min-h-[36px] px-3 py-1.5 rounded-lg border border-[#3E2B7A] bg-[#1A1038] text-[#F7F4FF] text-xs font-semibold hover:bg-[#251750] transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <Share2 className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-          <span>Instalar iOS</span>
+          <Share2 className="w-3.5 h-3.5 text-[#FF2E97] shrink-0" />
+          <span>iOS</span>
         </button>
 
         {showIOSGuide && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-            <div className="w-full max-w-sm rounded-2xl border border-[#2A322D] bg-[#141816] p-6">
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#05020C]/80 p-4 backdrop-blur-sm">
+            <div className="w-full max-w-sm rounded-2xl border border-[#38266B] bg-[#130B29] shadow-[0_24px_64px_rgba(0,0,0,0.72)] p-6">
               <div className="flex items-center justify-between">
-                <h3 className="font-display text-lg font-semibold tracking-wide uppercase text-[#F2F4F2]">
-                  Instalar mesh chat en iOS
+                <h3 className="font-display text-lg font-bold text-[#F8F7FF]">
+                  Instalar social mesh en iOS
                 </h3>
                 <button
                   type="button"
                   onClick={() => setShowIOSGuide(false)}
                   aria-label="Cerrar"
-                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-[#949E97] hover:text-[#F2F4F2]"
+                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-[#9E97CE] hover:text-[#F8F7FF] hover:bg-[#1E1A54] cursor-pointer"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
-              <ol className="mt-4 space-y-2.5 text-sm text-[#C4CCC6]">
+              <ol className="mt-4 space-y-2.5 text-sm text-[#C8C2F0]">
                 <li>1. Toca el botón Compartir en la barra inferior de Safari.</li>
                 <li>2. Desliza y selecciona Agregar a pantalla de inicio.</li>
-                <li>3. Abre mesh chat desde tu pantalla para radio en segundo plano.</li>
+                <li>3. Abre social mesh desde tu pantalla de inicio.</li>
               </ol>
               <button
                 type="button"
                 onClick={() => setShowIOSGuide(false)}
-                className="mt-5 w-full min-h-[44px] rounded-xl bg-amber-500 text-[#0C0E0D] text-sm font-semibold hover:bg-amber-400 transition-colors"
+                className="mt-5 w-full min-h-[42px] rounded-xl bg-[#7C3AED] text-white text-sm font-bold hover:bg-[#8B5CF6] transition-colors cursor-pointer"
               >
                 Entendido
               </button>

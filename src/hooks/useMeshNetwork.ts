@@ -39,6 +39,18 @@ import {
   syncNativeRadioState,
   type NativeMeshStatus,
 } from '../lib/nativeMeshBridge';
+import {
+  isSocialSpotCategoryId,
+  isSpotReactionId,
+  isUserGender,
+  loadSavedGender,
+  saveGender,
+  SPOT_TTL_SECONDS,
+  type SocialSpot,
+  type SocialSpotCategoryId,
+  type SpotReactionId,
+  type UserGender,
+} from '../lib/socialSpots';
 
 export interface DecodedMessage {
   packet: MeshPacket;
@@ -46,6 +58,48 @@ export interface DecodedMessage {
   mediaBase64?: string;
   mimeType?: string;
   decryptionFailed?: boolean;
+}
+
+export interface SquadBeaconPeer {
+  deviceId: string;
+  callsign: string;
+  bandId: BandId;
+  lat: number;
+  lng: number;
+  altM: number;
+  accM: number;
+  headingDeg: number;
+  updatedAt: number;
+}
+
+export interface GroupPeer {
+  deviceId: string;
+  callsign: string;
+  bandId: BandId;
+  lastSeenAt: number;
+  gender?: UserGender;
+}
+
+export interface RadarRequest {
+  id: string;
+  fromDeviceId: string;
+  fromCallsign: string;
+  bandId: BandId;
+  mode: 'direct' | 'group';
+  receivedAt: number;
+}
+
+export interface LinkedRadarPeer {
+  deviceId: string;
+  callsign: string;
+  bandId: BandId;
+  linkedAt: number;
+  hasPos: boolean;
+  lat?: number;
+  lng?: number;
+  accM?: number;
+  headingDeg?: number;
+  updatedAt?: number;
 }
 
 const CALLSIGN_PREF_KEY = 'mesh_chat_callsign_pref_v1';
@@ -109,6 +163,30 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
   const [activePush, setActivePush] = useState<DecodedMessage | null>(null);
   const [playingPacketId, setPlayingPacketId] = useState<string | null>(null);
   const [ackedPacketIds, setAckedPacketIds] = useState<Set<string>>(() => new Set());
+  const [incomingSharedMapPacket, setIncomingSharedMapPacket] = useState<{
+    id: string;
+    kind: 'route' | 'waypoint';
+    senderCallsign: string;
+    payload: unknown;
+  } | null>(null);
+  const [squadBeacons, setSquadBeacons] = useState<SquadBeaconPeer[]>([]);
+  const [gender, setGenderState] = useState<UserGender | null>(() => loadSavedGender());
+  const [peerGenders, setPeerGenders] = useState<Record<string, UserGender>>({});
+  const [spotPackets, setSpotPackets] = useState<MeshPacket[]>([]);
+  const [socialSpots, setSocialSpots] = useState<SocialSpot[]>([]);
+  const [spotReactions, setSpotReactions] = useState<
+    Record<string, Partial<Record<SpotReactionId, string[]>>>
+  >({});
+  const [groupPeers, setGroupPeers] = useState<GroupPeer[]>([]);
+  const [incomingRadarRequests, setIncomingRadarRequests] = useState<RadarRequest[]>([]);
+  const [outgoingRadarTargetIds, setOutgoingRadarTargetIds] = useState<string[]>([]);
+  const [groupRadarInviteUntil, setGroupRadarInviteUntil] = useState<number>(0);
+  const [linkedRadarPeers, setLinkedRadarPeers] = useState<Record<string, LinkedRadarPeer>>({});
+  const [lastAcceptedRadarEvent, setLastAcceptedRadarEvent] = useState<{
+    peerId: string;
+    callsign: string;
+    at: number;
+  } | null>(null);
   const [audioAutoplayBlocked, setAudioAutoplayBlocked] = useState(false);
   const [renameFeedback, setRenameFeedback] = useState<{ok: boolean; message: string} | null>(null);
 
@@ -124,7 +202,32 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
   const bandIdRef = useRef(bandId);
   const callsignRef = useRef(callsign);
   const deviceIdRef = useRef(deviceId);
+  const genderRef = useRef<UserGender | null>(gender);
   const privateBandsRef = useRef(privateBands);
+  const hiddenSpotIdsRef = useRef<Set<string>>(new Set());
+
+  const setUserGender = useCallback((next: UserGender) => {
+    genderRef.current = next;
+    setGenderState(next);
+    saveGender(next);
+    if (!isOfflineRef.current) {
+      void sendPacketRef.current?.('presence', {v: 1, gender: next}, 25);
+    }
+  }, []);
+  const linkedRadarPeersRef = useRef<Record<string, LinkedRadarPeer>>({});
+  const outgoingRadarTargetsRef = useRef<Set<string>>(new Set());
+  const groupRadarInviteUntilRef = useRef<number>(0);
+  const incomingRadarRequestsRef = useRef<RadarRequest[]>([]);
+  const spotReactionsRef = useRef<Record<string, Partial<Record<SpotReactionId, string[]>>>>({});
+  const sendPacketRef = useRef<
+    ((
+      kind: PacketKind,
+      payload: Record<string, unknown>,
+      ttlSeconds: number,
+      durationMs?: number,
+      targetBandId?: BandId
+    ) => Promise<boolean>) | null
+  >(null);
 
   useEffect(() => {
     privateBandsRef.current = privateBands;
@@ -149,6 +252,15 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
       stopActiveAudioPlayback();
       void stopNativeAudioPlayback();
       setPlayingPacketId(null);
+      linkedRadarPeersRef.current = {};
+      outgoingRadarTargetsRef.current.clear();
+      groupRadarInviteUntilRef.current = 0;
+      incomingRadarRequestsRef.current = [];
+      setLinkedRadarPeers({});
+      setOutgoingRadarTargetIds([]);
+      setGroupRadarInviteUntil(0);
+      setIncomingRadarRequests([]);
+      setGroupPeers([]);
     }
   }, [isRadioOffline]);
 
@@ -163,7 +275,26 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
   }, [deviceId, bandId, isVibrationOnly, isRadioOffline, privateBands]);
 
   useEffect(() => {
+    const prevBand = bandIdRef.current;
+    if (prevBand !== bandId) {
+      if (Object.keys(linkedRadarPeersRef.current).length > 0 && !isOfflineRef.current) {
+        void sendPacketRef.current?.('radar_stop', {targetDeviceId: '*'}, 20, undefined, prevBand);
+      }
+      linkedRadarPeersRef.current = {};
+      outgoingRadarTargetsRef.current.clear();
+      groupRadarInviteUntilRef.current = 0;
+      incomingRadarRequestsRef.current = [];
+      setLinkedRadarPeers({});
+      setOutgoingRadarTargetIds([]);
+      setGroupRadarInviteUntil(0);
+      setIncomingRadarRequests([]);
+      setGroupPeers([]);
+      setSpotReactions({});
+    }
     bandIdRef.current = bandId;
+    setSquadBeacons((prev) =>
+      isPrivateBandId(bandId) ? prev.filter((b) => b.bandId === bandId) : []
+    );
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({type: 'node:band', bandId}));
     }
@@ -299,7 +430,7 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
     };
   }, []);
 
-  // 1-second timer to purge expired ephemeral packets from RAM silently
+  // 1-second timer to purge expired ephemeral packets, stale beacons, presence & pending radar invites
   useEffect(() => {
     const timer = setInterval(() => {
       const now = Date.now();
@@ -307,9 +438,75 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
         const filtered = prev.filter((p) => p.expiresAt > now);
         return filtered.length === prev.length ? prev : filtered;
       });
+      setSpotPackets((prev) => {
+        if (prev.length === 0) return prev;
+        const filtered = prev.filter((p) => p.expiresAt > now);
+        return filtered.length === prev.length ? prev : filtered;
+      });
+      setSquadBeacons((prev) => {
+        if (prev.length === 0) return prev;
+        const filtered = prev.filter((b) => now - b.updatedAt <= 60_000);
+        return filtered.length === prev.length ? prev : filtered;
+      });
+      setGroupPeers((prev) => {
+        if (prev.length === 0) return prev;
+        const filtered = prev.filter((p) => now - p.lastSeenAt <= 35_000);
+        return filtered.length === prev.length ? prev : filtered;
+      });
+      setIncomingRadarRequests((prev) => {
+        if (prev.length === 0) return prev;
+        const filtered = prev.filter((r) => now - r.receivedAt <= 90_000);
+        if (filtered.length !== prev.length) {
+          incomingRadarRequestsRef.current = filtered;
+          return filtered;
+        }
+        return prev;
+      });
+      if (groupRadarInviteUntilRef.current > 0 && now > groupRadarInviteUntilRef.current) {
+        groupRadarInviteUntilRef.current = 0;
+        setGroupRadarInviteUntil(0);
+      }
+      setLinkedRadarPeers((prev) => {
+        const entries = Object.entries(prev);
+        if (entries.length === 0) return prev;
+        let changed = false;
+        const next: Record<string, LinkedRadarPeer> = {};
+        for (const [id, peer] of entries) {
+          if (peer.hasPos && peer.updatedAt && now - peer.updatedAt > 45_000) {
+            next[id] = {...peer, hasPos: false};
+            changed = true;
+          } else {
+            next[id] = peer;
+          }
+        }
+        if (changed) {
+          linkedRadarPeersRef.current = next;
+          return next;
+        }
+        return prev;
+      });
     }, 1000);
     return () => clearInterval(timer);
   }, []);
+
+  // Lightweight same-band presence heartbeat so teammates in the same group can invite each other to Radar
+  useEffect(() => {
+    if (isRadioOffline) return;
+    const ping = () => {
+      if (isOfflineRef.current) return;
+      void sendPacketRef.current?.(
+        'presence',
+        {v: 1, ...(genderRef.current ? {gender: genderRef.current} : {})},
+        25
+      );
+    };
+    const initial = setTimeout(ping, 700);
+    const interval = setInterval(ping, 12_000);
+    return () => {
+      clearTimeout(initial);
+      clearInterval(interval);
+    };
+  }, [bandId, isRadioOffline, connectionState, callsign, gender]);
 
   const handleIncomingPacket = useCallback(
     async (packet: MeshPacket, fromNativeP2P = false) => {
@@ -318,11 +515,18 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
 
       const isFromSelf = packet.senderDeviceId === deviceIdRef.current;
 
-      // Never keep sent Amber/Photo pushes around for re-opening
-      if (packet.kind === 'voice') {
+      // Keep ephemeral voice clips (1-use) and live RAM chat messages (capped at 140)
+      if (packet.kind === 'voice' || packet.kind === 'chat') {
         setRawPackets((prev) => {
           if (prev.some((p) => p.id === packet.id)) return prev;
-          return [...prev, packet].sort((a, b) => a.createdAt - b.createdAt);
+          const combined = [...prev, packet].sort((a, b) => a.createdAt - b.createdAt);
+          return combined.length > 140 ? combined.slice(combined.length - 140) : combined;
+        });
+      } else if (packet.kind === 'spot' && !hiddenSpotIdsRef.current.has(packet.id)) {
+        setSpotPackets((prev) => {
+          if (prev.some((p) => p.id === packet.id)) return prev;
+          const combined = [...prev, packet].sort((a, b) => a.createdAt - b.createdAt);
+          return combined.length > 28 ? combined.slice(combined.length - 28) : combined;
         });
       }
 
@@ -333,8 +537,25 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
       // If user is in Offline Mode (passive node only), do not play audio or trigger UI alerts
       if (isOfflineRef.current) return;
 
-      // Only decode & alert if tuned to this packet's band
+      // Only decode & alert if tuned to this exact same group/band
       if (packet.bandId !== bandIdRef.current) return;
+
+      // Register active group peer on the same band for mutual radar invites
+      if (!isFromSelf && packet.senderDeviceId) {
+        const nowTs = Date.now();
+        setGroupPeers((prev) => {
+          const prevEntry = prev.find((p) => p.deviceId === packet.senderDeviceId);
+          const entry: GroupPeer = {
+            deviceId: packet.senderDeviceId,
+            callsign: packet.senderCallsign,
+            bandId: packet.bandId,
+            lastSeenAt: nowTs,
+            gender: prevEntry?.gender,
+          };
+          const others = prev.filter((p) => p.deviceId !== packet.senderDeviceId);
+          return [entry, ...others].sort((a, b) => a.callsign.localeCompare(b.callsign));
+        });
+      }
 
       const alreadyPlayed = playedIdsRef.current.has(packet.id);
       if (alreadyPlayed) return;
@@ -348,23 +569,206 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
       );
       if (!decryptedText) return;
 
-      let parsed: {text?: string; base64?: string; mimeType?: string} = {};
+      let parsed: Record<string, unknown> = {};
       try {
-        parsed = JSON.parse(decryptedText);
+        parsed = JSON.parse(decryptedText) as Record<string, unknown>;
       } catch {
         parsed = {text: decryptedText};
       }
 
       const decoded: DecodedMessage = {
         packet,
-        text: parsed.text,
-        mediaBase64: parsed.base64,
-        mimeType: parsed.mimeType || packet.mimeType,
+        text: typeof parsed.text === 'string' ? parsed.text : undefined,
+        mediaBase64: typeof parsed.base64 === 'string' ? parsed.base64 : undefined,
+        mimeType: (typeof parsed.mimeType === 'string' ? parsed.mimeType : undefined) || packet.mimeType,
       };
 
       const band = getBandSpec(packet.bandId, privateBandsRef.current);
 
-      if (packet.kind === 'amber') {
+      if (!isFromSelf && isUserGender(parsed.gender)) {
+        const peerGender = parsed.gender;
+        setPeerGenders((prev) =>
+          prev[packet.senderDeviceId] === peerGender
+            ? prev
+            : {...prev, [packet.senderDeviceId]: peerGender}
+        );
+        setGroupPeers((prev) =>
+          prev.map((p) =>
+            p.deviceId === packet.senderDeviceId ? {...p, gender: peerGender} : p
+          )
+        );
+      }
+
+      if (packet.kind === 'presence') {
+        return;
+      }
+
+      if (packet.kind === 'chat') {
+        if (!isFromSelf && !nativeAlreadyHandlesAudio) {
+          triggerVibrationOnlyPulse(false);
+        }
+      } else if (packet.kind === 'spot') {
+        if (!isFromSelf && !nativeAlreadyHandlesAudio) {
+          triggerVibrationOnlyPulse(false);
+        }
+      } else if (packet.kind === 'spot_react') {
+        const sId = typeof parsed.spotId === 'string' ? parsed.spotId : '';
+        const rId = parsed.reactionId;
+        const active = parsed.active !== false;
+        if (sId && isSpotReactionId(rId) && packet.senderDeviceId) {
+          setSpotReactions((prev) => {
+            const currentSpot = prev[sId] ?? {};
+            const currentList = currentSpot[rId] ?? [];
+            const nextList = active
+              ? currentList.includes(packet.senderDeviceId)
+                ? currentList
+                : [...currentList, packet.senderDeviceId]
+              : currentList.filter((id) => id !== packet.senderDeviceId);
+            const next: Record<string, Partial<Record<SpotReactionId, string[]>>> = {
+              ...prev,
+              [sId]: {
+                ...currentSpot,
+                [rId]: nextList,
+              },
+            };
+            spotReactionsRef.current = next;
+            return next;
+          });
+        }
+        return;
+      } else if (packet.kind === 'radar_req') {
+        if (isFromSelf) return;
+        const target = typeof parsed.targetDeviceId === 'string' ? parsed.targetDeviceId : '*';
+        if (target === '*' && !isPrivateBandId(packet.bandId)) return;
+        if (target !== '*' && target !== deviceIdRef.current) return;
+        // Already linked with this peer -> re-confirm so their radar stays synced
+        if (linkedRadarPeersRef.current[packet.senderDeviceId]) {
+          void sendPacketRef.current?.(
+            'radar_accept',
+            {targetDeviceId: packet.senderDeviceId},
+            30
+          );
+          return;
+        }
+        const req: RadarRequest = {
+          id: packet.id,
+          fromDeviceId: packet.senderDeviceId,
+          fromCallsign: packet.senderCallsign,
+          bandId: packet.bandId,
+          mode: target === '*' ? 'group' : 'direct',
+          receivedAt: Date.now(),
+        };
+        setIncomingRadarRequests((prev) => {
+          const next = [req, ...prev.filter((r) => r.fromDeviceId !== req.fromDeviceId)];
+          incomingRadarRequestsRef.current = next;
+          return next;
+        });
+        if (!nativeAlreadyHandlesAudio) {
+          triggerVibrationOnlyPulse(false);
+        }
+      } else if (packet.kind === 'radar_accept') {
+        if (isFromSelf) return;
+        const target = typeof parsed.targetDeviceId === 'string' ? parsed.targetDeviceId : '';
+        if (target !== deviceIdRef.current) return;
+        const hadDirectInvite = outgoingRadarTargetsRef.current.has(packet.senderDeviceId);
+        const hadGroupInvite = groupRadarInviteUntilRef.current > Date.now();
+        const alreadyLinked = Boolean(linkedRadarPeersRef.current[packet.senderDeviceId]);
+        if (!hadDirectInvite && !hadGroupInvite && !alreadyLinked) return;
+
+        outgoingRadarTargetsRef.current.delete(packet.senderDeviceId);
+        setOutgoingRadarTargetIds(Array.from(outgoingRadarTargetsRef.current));
+        setIncomingRadarRequests((prev) => {
+          const next = prev.filter((r) => r.fromDeviceId !== packet.senderDeviceId);
+          incomingRadarRequestsRef.current = next;
+          return next;
+        });
+        setLinkedRadarPeers((prev) => {
+          const existing = prev[packet.senderDeviceId];
+          const updated: Record<string, LinkedRadarPeer> = {
+            ...prev,
+            [packet.senderDeviceId]: existing
+              ? {...existing, callsign: packet.senderCallsign}
+              : {
+                  deviceId: packet.senderDeviceId,
+                  callsign: packet.senderCallsign,
+                  bandId: packet.bandId,
+                  linkedAt: Date.now(),
+                  hasPos: false,
+                },
+          };
+          linkedRadarPeersRef.current = updated;
+          return updated;
+        });
+        if (!alreadyLinked) {
+          setLastAcceptedRadarEvent({
+            peerId: packet.senderDeviceId,
+            callsign: packet.senderCallsign,
+            at: Date.now(),
+          });
+        }
+        if (!nativeAlreadyHandlesAudio) {
+          triggerVibrationOnlyPulse(false);
+        }
+      } else if (packet.kind === 'radar_reject') {
+        if (isFromSelf) return;
+        const target = typeof parsed.targetDeviceId === 'string' ? parsed.targetDeviceId : '';
+        if (target !== deviceIdRef.current) return;
+        if (outgoingRadarTargetsRef.current.delete(packet.senderDeviceId)) {
+          setOutgoingRadarTargetIds(Array.from(outgoingRadarTargetsRef.current));
+        }
+      } else if (packet.kind === 'radar_stop') {
+        if (isFromSelf) return;
+        const target = typeof parsed.targetDeviceId === 'string' ? parsed.targetDeviceId : '*';
+        if (target !== '*' && target !== deviceIdRef.current) return;
+        if (incomingRadarRequestsRef.current.some((r) => r.fromDeviceId === packet.senderDeviceId)) {
+          setIncomingRadarRequests((prev) => {
+            const next = prev.filter((r) => r.fromDeviceId !== packet.senderDeviceId);
+            incomingRadarRequestsRef.current = next;
+            return next;
+          });
+        }
+        if (outgoingRadarTargetsRef.current.delete(packet.senderDeviceId)) {
+          setOutgoingRadarTargetIds(Array.from(outgoingRadarTargetsRef.current));
+        }
+        if (linkedRadarPeersRef.current[packet.senderDeviceId]) {
+          setLinkedRadarPeers((prev) => {
+            const next = {...prev};
+            delete next[packet.senderDeviceId];
+            linkedRadarPeersRef.current = next;
+            return next;
+          });
+        }
+      } else if (packet.kind === 'radar_pos') {
+        if (isFromSelf) return;
+        // Strictly ignore GPS coordinates unless mutual radar link was accepted in this exact band
+        if (!linkedRadarPeersRef.current[packet.senderDeviceId]) return;
+        const recipients = Array.isArray(parsed.recipients) ? (parsed.recipients as string[]) : null;
+        if (recipients && !recipients.includes(deviceIdRef.current)) return;
+        const pos = parsed.pos as
+          | {lat?: number; lng?: number; accM?: number; headingDeg?: number}
+          | undefined;
+        if (pos && typeof pos.lat === 'number' && typeof pos.lng === 'number') {
+          setLinkedRadarPeers((prev) => {
+            const existing = prev[packet.senderDeviceId];
+            if (!existing) return prev;
+            const next: Record<string, LinkedRadarPeer> = {
+              ...prev,
+              [packet.senderDeviceId]: {
+                ...existing,
+                callsign: packet.senderCallsign,
+                hasPos: true,
+                lat: pos.lat,
+                lng: pos.lng,
+                accM: typeof pos.accM === 'number' ? pos.accM : 25,
+                headingDeg: typeof pos.headingDeg === 'number' ? pos.headingDeg : 0,
+                updatedAt: Date.now(),
+              },
+            };
+            linkedRadarPeersRef.current = next;
+            return next;
+          });
+        }
+      } else if (packet.kind === 'amber') {
         if (!isFromSelf) {
           enqueuePushOverlay(decoded);
           if (!nativeAlreadyHandlesAudio) {
@@ -380,7 +784,44 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
             triggerVibrationOnlyPulse(true);
           }
         }
-      } else if (packet.kind === 'voice' && parsed.base64 && !isFromSelf && !nativeAlreadyHandlesAudio) {
+      } else if (packet.kind === 'route' || packet.kind === 'waypoint') {
+        if (!isFromSelf) {
+          setIncomingSharedMapPacket({
+            id: packet.id,
+            kind: packet.kind,
+            senderCallsign: packet.senderCallsign,
+            payload: parsed,
+          });
+        }
+      } else if (packet.kind === 'beacon') {
+        // Squad Beacons are strictly allowed ONLY on Private Bands
+        if (!isFromSelf && isPrivateBandId(packet.bandId)) {
+          const b = (parsed as {beacon?: Partial<SquadBeaconPeer>}).beacon;
+          if (b && typeof b.lat === 'number' && typeof b.lng === 'number') {
+            setSquadBeacons((prev) => {
+              const peer: SquadBeaconPeer = {
+                deviceId: packet.senderDeviceId,
+                callsign: packet.senderCallsign,
+                bandId: packet.bandId,
+                lat: b.lat as number,
+                lng: b.lng as number,
+                altM: typeof b.altM === 'number' ? b.altM : 0,
+                accM: typeof b.accM === 'number' ? b.accM : 32,
+                headingDeg: typeof b.headingDeg === 'number' ? b.headingDeg : 0,
+                updatedAt: Date.now(),
+              };
+              const others = prev.filter((x) => x.deviceId !== packet.senderDeviceId);
+              return [peer, ...others];
+            });
+          }
+        }
+      } else if (
+        packet.kind === 'voice' &&
+        typeof parsed.base64 === 'string' &&
+        parsed.base64 &&
+        !isFromSelf &&
+        !nativeAlreadyHandlesAudio
+      ) {
         if (!isVibrationOnlyRef.current) {
           if (isNativeAndroidApp()) {
             void playNativeVoiceClip(packet.id, parsed.base64);
@@ -451,6 +892,72 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
     };
   }, [rawPackets, bandId, privateBands]);
 
+  // Re-decode active 15-minute social photo waypoints for the currently tuned band
+  useEffect(() => {
+    let cancelled = false;
+    async function decodeBandSpots() {
+      const now = Date.now();
+      const bandSpots = spotPackets.filter(
+        (p) => p.bandId === bandId && p.expiresAt > now && !hiddenSpotIdsRef.current.has(p.id)
+      );
+      const decodedList: SocialSpot[] = [];
+      for (const pkt of bandSpots) {
+        const plain = await decryptPacketForBand(bandId, pkt, privateBands);
+        if (!plain) continue;
+        try {
+          const parsed = JSON.parse(plain) as {
+            spot?: {
+              category?: unknown;
+              note?: unknown;
+              lat?: unknown;
+              lng?: unknown;
+              accM?: unknown;
+              photoBase64?: unknown;
+              mimeType?: unknown;
+            };
+          };
+          const s = parsed.spot;
+          if (
+            s &&
+            isSocialSpotCategoryId(s.category) &&
+            typeof s.lat === 'number' &&
+            typeof s.lng === 'number' &&
+            typeof s.photoBase64 === 'string' &&
+            s.photoBase64.length > 32
+          ) {
+            decodedList.push({
+              id: pkt.id,
+              bandId: pkt.bandId,
+              category: s.category,
+              note: typeof s.note === 'string' ? s.note.slice(0, 36) : '',
+              lat: s.lat,
+              lng: s.lng,
+              accM: typeof s.accM === 'number' ? s.accM : 25,
+              photoBase64: s.photoBase64,
+              mimeType:
+                typeof s.mimeType === 'string' && s.mimeType.startsWith('image/')
+                  ? s.mimeType
+                  : 'image/jpeg',
+              senderDeviceId: pkt.senderDeviceId,
+              senderCallsign: pkt.senderCallsign,
+              createdAt: pkt.createdAt,
+              expiresAt: pkt.expiresAt,
+            });
+          }
+        } catch {
+          // Ignore malformed spot packet
+        }
+      }
+      if (!cancelled) {
+        setSocialSpots(decodedList.sort((a, b) => b.createdAt - a.createdAt));
+      }
+    }
+    void decodeBandSpots();
+    return () => {
+      cancelled = true;
+    };
+  }, [spotPackets, bandId, privateBands]);
+
   // Automatic Mesh Relay + Native Nearby P2P + BroadcastChannel local bus
   useEffect(() => {
     void ensureNativeMeshForegroundService();
@@ -485,7 +992,7 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
         if (snap) applyNativeStatus(snap);
       });
       nativeScanTimer = setInterval(() => {
-        if (disposed || isOfflineRef.current) return;
+        if (disposed) return;
         void requestNativeMeshStatus().then((snap) => {
           if (disposed) return;
           if (snap) {
@@ -620,9 +1127,32 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
             }
           }
           if (Array.isArray(msg.packets)) {
+            const incomingSpots: MeshPacket[] = [];
+            const incomingReacts: MeshPacket[] = [];
+            const nowTs = Date.now();
             for (const pkt of msg.packets as MeshPacket[]) {
+              if (pkt.kind === 'spot_react' && pkt.expiresAt > nowTs && pkt.bandId === bandIdRef.current) {
+                incomingReacts.push(pkt);
+                continue;
+              }
               playedIdsRef.current.add(pkt.id);
               consumedPushIdsRef.current.add(pkt.id);
+              if (pkt.kind === 'spot' && pkt.expiresAt > nowTs) {
+                incomingSpots.push(pkt);
+              }
+            }
+            if (incomingSpots.length > 0) {
+              setSpotPackets((prev) => {
+                const map = new Map(prev.map((p) => [p.id, p]));
+                for (const sp of incomingSpots) {
+                  if (!hiddenSpotIdsRef.current.has(sp.id)) map.set(sp.id, sp);
+                }
+                const list = Array.from(map.values()).sort((a, b) => a.createdAt - b.createdAt);
+                return list.length > 28 ? list.slice(list.length - 28) : list;
+              });
+            }
+            for (const rp of incomingReacts) {
+              void handleIncomingPacket(rp);
             }
           }
           return;
@@ -630,9 +1160,32 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
 
         if (msg.type === 'mesh:band_sync' && Array.isArray(msg.packets)) {
           const incoming = msg.packets as MeshPacket[];
+          const incomingSpots: MeshPacket[] = [];
+          const incomingReacts: MeshPacket[] = [];
+          const nowTs = Date.now();
           for (const pkt of incoming) {
+            if (pkt.kind === 'spot_react' && pkt.expiresAt > nowTs && pkt.bandId === bandIdRef.current) {
+              incomingReacts.push(pkt);
+              continue;
+            }
             playedIdsRef.current.add(pkt.id);
             consumedPushIdsRef.current.add(pkt.id);
+            if (pkt.kind === 'spot' && pkt.expiresAt > nowTs) {
+              incomingSpots.push(pkt);
+            }
+          }
+          if (incomingSpots.length > 0) {
+            setSpotPackets((prev) => {
+              const map = new Map(prev.map((p) => [p.id, p]));
+              for (const sp of incomingSpots) {
+                if (!hiddenSpotIdsRef.current.has(sp.id)) map.set(sp.id, sp);
+              }
+              const list = Array.from(map.values()).sort((a, b) => a.createdAt - b.createdAt);
+              return list.length > 28 ? list.slice(list.length - 28) : list;
+            });
+          }
+          for (const rp of incomingReacts) {
+            void handleIncomingPacket(rp);
           }
           return;
         }
@@ -730,10 +1283,15 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
   const sendPacket = useCallback(
     async (
       kind: PacketKind,
-      payload: {
+      payload: Record<string, unknown> & {
         text?: string;
         base64?: string;
         mimeType?: string;
+        route?: unknown;
+        waypoint?: unknown;
+        beacon?: unknown;
+        spot?: unknown;
+        gender?: UserGender;
       },
       ttlSeconds: number,
       durationMs?: number,
@@ -742,6 +1300,10 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
       if (isOfflineRef.current) return false;
 
       const txBandId = targetBandId ?? bandIdRef.current;
+      // Enforce strictly that live squad beacons ONLY transmit on Private Bands
+      if (kind === 'beacon' && !isPrivateBandId(txBandId)) {
+        return false;
+      }
       if (txBandId !== bandIdRef.current) {
         bandIdRef.current = txBandId;
         setBandId(txBandId);
@@ -798,11 +1360,231 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
     [handleIncomingPacket]
   );
 
+  useEffect(() => {
+    sendPacketRef.current = sendPacket;
+  }, [sendPacket]);
+
+  const requestRadarLink = useCallback(
+    async (targetDeviceId: string = '*') => {
+      if (isOfflineRef.current) return;
+      if (targetDeviceId === '*') {
+        // Group-wide broadcast invites are strictly allowed only inside private bands
+        if (!isPrivateBandId(bandIdRef.current)) return;
+        const until = Date.now() + 95_000;
+        groupRadarInviteUntilRef.current = until;
+        setGroupRadarInviteUntil(until);
+      } else {
+        if (!targetDeviceId || targetDeviceId === deviceIdRef.current) return;
+        outgoingRadarTargetsRef.current.add(targetDeviceId);
+        setOutgoingRadarTargetIds(Array.from(outgoingRadarTargetsRef.current));
+      }
+      await sendPacket('radar_req', {targetDeviceId}, 45);
+    },
+    [sendPacket]
+  );
+
+  const requestRadarLinkMany = useCallback(
+    async (targetDeviceIds: string[]) => {
+      if (isOfflineRef.current) return;
+      const uniqueTargets = Array.from(new Set(targetDeviceIds)).filter(
+        (id) =>
+          Boolean(id) &&
+          id !== '*' &&
+          id !== deviceIdRef.current &&
+          !linkedRadarPeersRef.current[id]
+      );
+      if (uniqueTargets.length === 0) return;
+      for (const id of uniqueTargets) {
+        outgoingRadarTargetsRef.current.add(id);
+      }
+      setOutgoingRadarTargetIds(Array.from(outgoingRadarTargetsRef.current));
+      await Promise.all(
+        uniqueTargets.map((targetDeviceId) => sendPacket('radar_req', {targetDeviceId}, 45))
+      );
+    },
+    [sendPacket]
+  );
+
+  const acceptRadarRequest = useCallback(
+    async (requestId: string): Promise<string | null> => {
+      if (isOfflineRef.current) return null;
+      const req = incomingRadarRequestsRef.current.find((r) => r.id === requestId);
+      if (!req || req.bandId !== bandIdRef.current) return null;
+
+      setIncomingRadarRequests((prev) => {
+        const next = prev.filter((r) => r.id !== requestId && r.fromDeviceId !== req.fromDeviceId);
+        incomingRadarRequestsRef.current = next;
+        return next;
+      });
+      setLinkedRadarPeers((prev) => {
+        const next: Record<string, LinkedRadarPeer> = {
+          ...prev,
+          [req.fromDeviceId]: {
+            deviceId: req.fromDeviceId,
+            callsign: req.fromCallsign,
+            bandId: req.bandId,
+            linkedAt: Date.now(),
+            hasPos: false,
+          },
+        };
+        linkedRadarPeersRef.current = next;
+        return next;
+      });
+      await sendPacket('radar_accept', {targetDeviceId: req.fromDeviceId}, 35);
+      return req.fromDeviceId;
+    },
+    [sendPacket]
+  );
+
+  const rejectRadarRequest = useCallback(
+    async (requestId: string) => {
+      const req = incomingRadarRequestsRef.current.find((r) => r.id === requestId);
+      setIncomingRadarRequests((prev) => {
+        const next = prev.filter((r) => r.id !== requestId);
+        incomingRadarRequestsRef.current = next;
+        return next;
+      });
+      if (req && req.mode === 'direct' && !isOfflineRef.current) {
+        await sendPacket('radar_reject', {targetDeviceId: req.fromDeviceId}, 25);
+      }
+    },
+    [sendPacket]
+  );
+
+  const unlinkRadarPeer = useCallback(
+    async (peerDeviceId: string) => {
+      const wasPending = outgoingRadarTargetsRef.current.delete(peerDeviceId);
+      if (wasPending) {
+        setOutgoingRadarTargetIds(Array.from(outgoingRadarTargetsRef.current));
+      }
+      const wasLinked = Boolean(linkedRadarPeersRef.current[peerDeviceId]);
+      if (wasLinked) {
+        setLinkedRadarPeers((prev) => {
+          const next = {...prev};
+          delete next[peerDeviceId];
+          linkedRadarPeersRef.current = next;
+          return next;
+        });
+      }
+      if ((wasLinked || wasPending) && !isOfflineRef.current) {
+        await sendPacket('radar_stop', {targetDeviceId: peerDeviceId}, 25);
+      }
+    },
+    [sendPacket]
+  );
+
+  const stopAllRadarLinks = useCallback(async () => {
+    const hadLinks = Object.keys(linkedRadarPeersRef.current).length > 0;
+    const hadOutgoing =
+      outgoingRadarTargetsRef.current.size > 0 || groupRadarInviteUntilRef.current > 0;
+    linkedRadarPeersRef.current = {};
+    outgoingRadarTargetsRef.current.clear();
+    groupRadarInviteUntilRef.current = 0;
+    setLinkedRadarPeers({});
+    setOutgoingRadarTargetIds([]);
+    setGroupRadarInviteUntil(0);
+    if ((hadLinks || hadOutgoing) && !isOfflineRef.current) {
+      await sendPacket('radar_stop', {targetDeviceId: '*'}, 25);
+    }
+  }, [sendPacket]);
+
+  const sendRadarPosition = useCallback(
+    async (lat: number, lng: number, accM: number, headingDeg: number) => {
+      if (isOfflineRef.current) return;
+      const recipients = Object.keys(linkedRadarPeersRef.current);
+      if (recipients.length === 0) return;
+      await sendPacket(
+        'radar_pos',
+        {
+          recipients,
+          pos: {
+            lat,
+            lng,
+            accM: Math.round(accM),
+            headingDeg: Math.round(headingDeg),
+          },
+        },
+        20
+      );
+    },
+    [sendPacket]
+  );
+
+  const publishSocialSpot = useCallback(
+    async (
+      category: SocialSpotCategoryId,
+      note: string,
+      lat: number,
+      lng: number,
+      accM: number,
+      photoBase64: string,
+      mimeType: string
+    ): Promise<boolean> => {
+      if (isOfflineRef.current) return false;
+      if (!photoBase64 || photoBase64.length < 32) return false;
+      return sendPacket(
+        'spot',
+        {
+          spot: {
+            category,
+            note: note.trim().slice(0, 36),
+            lat,
+            lng,
+            accM: Math.round(accM),
+            photoBase64,
+            mimeType: mimeType.startsWith('image/') ? mimeType : 'image/jpeg',
+          },
+          ...(genderRef.current ? {gender: genderRef.current} : {}),
+        },
+        SPOT_TTL_SECONDS
+      );
+    },
+    [sendPacket]
+  );
+
+  const removeLocalSocialSpot = useCallback((spotId: string) => {
+    hiddenSpotIdsRef.current.add(spotId);
+    setSpotPackets((prev) => prev.filter((p) => p.id !== spotId));
+    setSocialSpots((prev) => prev.filter((s) => s.id !== spotId));
+    setSpotReactions((prev) => {
+      if (!(spotId in prev)) return prev;
+      const next = {...prev};
+      delete next[spotId];
+      return next;
+    });
+  }, []);
+
+  const toggleSpotReaction = useCallback(
+    async (spotId: string, reactionId: SpotReactionId, spotExpiresAt: number): Promise<void> => {
+      if (isOfflineRef.current) return;
+      const selfId = deviceIdRef.current;
+      const list = spotReactionsRef.current[spotId]?.[reactionId] ?? [];
+      const alreadyActive = list.includes(selfId);
+      const ttlSeconds = Math.max(
+        30,
+        Math.min(SPOT_TTL_SECONDS, Math.ceil((spotExpiresAt - Date.now()) / 1000))
+      );
+      await sendPacket(
+        'spot_react',
+        {spotId, reactionId, active: !alreadyActive},
+        ttlSeconds
+      );
+    },
+    [sendPacket]
+  );
+
+  const clearLastAcceptedRadarEvent = useCallback(() => {
+    setLastAcceptedRadarEvent(null);
+  }, []);
+
   const wipeLocalEphemeralFeed = useCallback(() => {
     stopActiveAudioPlayback();
     void stopNativeAudioPlayback();
     setPlayingPacketId(null);
     setRawPackets((prev) => prev.filter((p) => p.bandId !== bandId));
+    setSpotPackets((prev) => prev.filter((p) => p.bandId !== bandId));
+    spotReactionsRef.current = {};
+    setSpotReactions({});
     pushQueueRef.current = pushQueueRef.current.filter((q) => q.packet.bandId !== bandId);
     setActivePush((prev) =>
       prev && prev.packet.bandId === bandId ? pushQueueRef.current.shift() ?? null : prev
@@ -817,6 +1599,9 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
   return {
     deviceId,
     callsign,
+    gender,
+    setUserGender,
+    peerGenders,
     bandId,
     setBandId,
     privateBands,
@@ -831,10 +1616,32 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
     nativeMeshStatus,
     reconnectMesh: reconnectNativeMesh,
     decodedMessages,
+    socialSpots,
+    spotReactions,
+    publishSocialSpot,
+    toggleSpotReaction,
+    removeLocalSocialSpot,
     activePush,
     dismissActivePush,
     playingPacketId,
     ackedPacketIds,
+    incomingSharedMapPacket,
+    clearIncomingSharedMapPacket: () => setIncomingSharedMapPacket(null),
+    squadBeacons,
+    groupPeers,
+    incomingRadarRequests,
+    outgoingRadarTargetIds,
+    groupRadarInviteUntil,
+    linkedRadarPeers: Object.values(linkedRadarPeers),
+    lastAcceptedRadarEvent,
+    clearLastAcceptedRadarEvent,
+    requestRadarLink,
+    requestRadarLinkMany,
+    acceptRadarRequest,
+    rejectRadarRequest,
+    unlinkRadarPeer,
+    stopAllRadarLinks,
+    sendRadarPosition,
     audioAutoplayBlocked,
     unlockSpeaker,
     renameFeedback,

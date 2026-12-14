@@ -88,8 +88,8 @@ export const PrivateBandModal: React.FC<PrivateBandModalProps> = ({
       width: 240,
       margin: 2,
       color: {
-        dark: '#F2F4F2',
-        light: '#141816',
+        dark: '#0B061A',
+        light: '#FFFFFF',
       },
     })
       .then(setQrDataUrl)
@@ -100,7 +100,7 @@ export const PrivateBandModal: React.FC<PrivateBandModalProps> = ({
     async (rawText: string): Promise<boolean> => {
       const invite = decodePrivateInviteFromQr(rawText);
       if (!invite) {
-        setScanStatus('QR detectado, pero no corresponde a una banda privada de mesh chat.');
+        setScanStatus('QR detectado, pero no corresponde a un grupo privado de social mesh.');
         return false;
       }
       if (handlingScanRef.current) return true;
@@ -113,7 +113,7 @@ export const PrivateBandModal: React.FC<PrivateBandModalProps> = ({
         setActiveShareBand(joined);
       } catch (err) {
         handlingScanRef.current = false;
-        setError(err instanceof Error ? err.message : 'No se pudo unir a la banda privada.');
+        setError(err instanceof Error ? err.message : 'No se pudo unir al grupo privado.');
       }
       return true;
     },
@@ -131,7 +131,9 @@ export const PrivateBandModal: React.FC<PrivateBandModalProps> = ({
 
     async function startCameraScanner() {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        setError('La cámara en vivo no está disponible aquí. Usa "Elegir imagen QR" o ingresa nombre y contraseña.');
+        setError(
+          'La cámara en vivo no está disponible aquí. Usa "Elegir imagen QR" o ingresa nombre y contraseña.'
+        );
         return;
       }
 
@@ -155,7 +157,7 @@ export const PrivateBandModal: React.FC<PrivateBandModalProps> = ({
           await videoRef.current.play();
         }
         setCameraActive(true);
-        setScanStatus('Apunta la cámara al código QR de la banda privada...');
+        setScanStatus('Apunta la cámara al código QR del grupo privado...');
 
         let lastScanAt = 0;
         const scanFrame = (ts: number) => {
@@ -194,7 +196,7 @@ export const PrivateBandModal: React.FC<PrivateBandModalProps> = ({
         if (!cancelled) {
           setCameraActive(false);
           setScanStatus(null);
-          setError('No se pudo abrir la cámara. Concede permiso de cámara o elige una imagen QR.');
+          setError('No se pudo abrir la cámara. Concede permiso o elige una imagen QR.');
         }
       } finally {
         setTimeout(() => onSuppressFocusShield(false), 600);
@@ -229,7 +231,7 @@ export const PrivateBandModal: React.FC<PrivateBandModalProps> = ({
       const created = await onRegisterPrivateBand(cleanName, password);
       setActiveShareBand(created);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'No se pudo activar la banda privada.');
+      setError(err instanceof Error ? err.message : 'No se pudo activar el grupo privado.');
     } finally {
       setSubmitting(false);
     }
@@ -282,25 +284,25 @@ export const PrivateBandModal: React.FC<PrivateBandModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 p-0 sm:p-4 backdrop-blur-sm">
-      <div className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl border border-[#2C352F] bg-[#141816] p-5 space-y-4">
-        <div className="w-10 h-1.5 bg-[#2C352F] rounded-full mx-auto sm:hidden" />
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#05020C]/80 p-0 sm:p-4 backdrop-blur-sm">
+      <div className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl border border-[#38266B] bg-[#130B29] shadow-[0_24px_64px_rgba(0,0,0,0.72)] p-5 space-y-4">
+        <div className="w-10 h-1.5 bg-[#3B2A6E] rounded-full mx-auto sm:hidden" />
 
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             {activeShareBand ? (
-              <QrCode className="w-5 h-5 text-emerald-400 shrink-0" />
+              <QrCode className="w-5 h-5 text-[#00E5FF] shrink-0" />
             ) : mode === 'scan' ? (
-              <ScanLine className="w-5 h-5 text-amber-400 shrink-0" />
+              <ScanLine className="w-5 h-5 text-[#FF2E97] shrink-0" />
             ) : (
-              <Lock className="w-5 h-5 text-emerald-400 shrink-0" />
+              <Lock className="w-5 h-5 text-[#BFFF00] shrink-0" />
             )}
-            <h3 className="font-display text-lg font-bold tracking-wide uppercase text-[#F2F4F2]">
+            <h3 className="font-display text-lg font-bold tracking-tight text-[#F7F4FF]">
               {activeShareBand
-                ? `Banda Privada · ${activeShareBand.shortName}`
+                ? `Grupo · ${activeShareBand.shortName}`
                 : mode === 'scan'
                   ? 'Escanear QR Privado'
-                  : 'Banda Privada Oculta'}
+                  : 'Grupo Privado Oculto'}
             </h3>
           </div>
           <button
@@ -310,7 +312,7 @@ export const PrivateBandModal: React.FC<PrivateBandModalProps> = ({
               onClose();
             }}
             aria-label="Cerrar"
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-[#949E97] hover:text-[#F2F4F2]"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-[#9689BE] hover:text-[#F7F4FF] hover:bg-[#23164A] cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -318,19 +320,22 @@ export const PrivateBandModal: React.FC<PrivateBandModalProps> = ({
 
         {activeShareBand ? (
           <div className="space-y-4">
-            <p className="text-xs text-[#949E97] leading-relaxed">
-              Esta banda no aparece en ninguna lista pública y vive solo en la caché de los equipos registrados. Si todos se salen o desconectan, deja de existir. Comparte este QR para unir dispositivos incluso desde puntos lejanos:
+            <p className="text-xs text-[#BDB2DC] leading-relaxed">
+              Este grupo es privado y vive solo en la caché de quienes escaneen el código o entren
+              con la misma clave. Enseña este QR a tus amigos para unirse:
             </p>
 
             {qrDataUrl && (
-              <div className="rounded-2xl border border-[#262D28] bg-[#0C0E0D] p-4 flex flex-col items-center gap-2.5">
-                <img
-                  src={qrDataUrl}
-                  alt={`QR banda privada ${activeShareBand.shortName}`}
-                  className="w-48 h-48 rounded-lg"
-                />
-                <div className="text-xs font-mono text-[#C4CCC6] text-center">
-                  Nombre: {activeShareBand.shortName}
+              <div className="rounded-2xl border border-[#342366] bg-[#0B061A] p-4 flex flex-col items-center gap-2.5">
+                <div className="bg-white p-2 rounded-xl shadow-[0_0_24px_rgba(0,229,255,0.22)]">
+                  <img
+                    src={qrDataUrl}
+                    alt={`QR grupo privado ${activeShareBand.shortName}`}
+                    className="w-48 h-48 rounded-lg block"
+                  />
+                </div>
+                <div className="text-xs font-mono font-bold text-[#00E5FF] text-center">
+                  Grupo: {activeShareBand.shortName}
                 </div>
               </div>
             )}
@@ -338,15 +343,14 @@ export const PrivateBandModal: React.FC<PrivateBandModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="w-full min-h-[46px] rounded-xl bg-emerald-500 text-[#0C0E0D] text-sm font-bold hover:bg-emerald-400 transition-colors"
+              className="w-full min-h-[46px] rounded-xl bg-[#BFFF00] hover:bg-[#CCF533] text-[#080412] text-sm font-extrabold transition-colors cursor-pointer"
             >
-              Entrar a transmitir en esta banda
+              Entrar al grupo
             </button>
           </div>
         ) : (
           <>
-            {/* Switch between Create/Password and Scan QR Camera */}
-            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#0C0E0D] border border-[#242B26]">
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#0B061A] border border-[#2A1C52]">
               <button
                 type="button"
                 onClick={() => {
@@ -354,10 +358,10 @@ export const PrivateBandModal: React.FC<PrivateBandModalProps> = ({
                   setError(null);
                   setScanStatus(null);
                 }}
-                className={`min-h-[40px] px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                   mode === 'create'
-                    ? 'bg-[#1D241F] text-emerald-400'
-                    : 'text-[#949E97] hover:text-[#F2F4F2]'
+                    ? 'bg-[#7C3AED] text-white'
+                    : 'text-[#BDB2DC] hover:text-[#F7F4FF] hover:bg-[#190F36]'
                 }`}
               >
                 <KeyRound className="w-3.5 h-3.5 shrink-0" />
@@ -369,10 +373,10 @@ export const PrivateBandModal: React.FC<PrivateBandModalProps> = ({
                   setMode('scan');
                   setError(null);
                 }}
-                className={`min-h-[40px] px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                   mode === 'scan'
-                    ? 'bg-[#1D241F] text-amber-400'
-                    : 'text-[#949E97] hover:text-[#F2F4F2]'
+                    ? 'bg-[#E1107A] text-white'
+                    : 'text-[#BDB2DC] hover:text-[#F7F4FF] hover:bg-[#190F36]'
                 }`}
               >
                 <Camera className="w-3.5 h-3.5 shrink-0" />
@@ -382,11 +386,12 @@ export const PrivateBandModal: React.FC<PrivateBandModalProps> = ({
 
             {mode === 'scan' ? (
               <div className="space-y-3">
-                <p className="text-xs text-[#949E97] leading-relaxed">
-                  Escanea con tu cámara el código QR de una banda privada ya creada para unirte al instante sin escribir la contraseña.
+                <p className="text-xs text-[#BDB2DC] leading-relaxed">
+                  Escanea el código QR de un amigo para unirte al instante sin escribir la
+                  contraseña.
                 </p>
 
-                <div className="relative overflow-hidden rounded-2xl border border-[#2C352F] bg-[#0C0E0D] aspect-square max-h-[270px] w-full flex items-center justify-center">
+                <div className="relative overflow-hidden rounded-2xl border border-[#3E2B7A] bg-[#070312] aspect-square max-h-[270px] w-full flex items-center justify-center">
                   <video
                     ref={videoRef}
                     playsInline
@@ -396,21 +401,21 @@ export const PrivateBandModal: React.FC<PrivateBandModalProps> = ({
                   />
                   {cameraActive ? (
                     <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                      <div className="w-44 h-44 rounded-2xl border-2 border-amber-400/85 shadow-[0_0_0_9999px_rgba(0,0,0,0.45)]" />
+                      <div className="w-44 h-44 rounded-2xl border-2 border-[#BFFF00] shadow-[0_0_0_9999px_rgba(7,3,18,0.52)]" />
                     </div>
                   ) : (
-                    <div className="absolute inset-0 flex flex-col items-center justify-center p-4 text-center text-xs text-[#848F87]">
-                      <Camera className="w-7 h-7 text-amber-400/80 mb-2" />
+                    <div className="absolute inset-0 flex flex-col items-center justify-center p-4 text-center text-xs text-[#C8BCE8]">
+                      <Camera className="w-7 h-7 text-[#00E5FF] mb-2" />
                       <span>{scanStatus || 'Cámara en espera'}</span>
                     </div>
                   )}
                 </div>
 
                 {scanStatus && cameraActive && (
-                  <p className="text-xs text-amber-300 text-center">{scanStatus}</p>
+                  <p className="text-xs font-medium text-[#00E5FF] text-center">{scanStatus}</p>
                 )}
 
-                {error && <p className="text-xs text-red-400 text-center">{error}</p>}
+                {error && <p className="text-xs font-medium text-[#FF7A87] text-center">{error}</p>}
 
                 <input
                   ref={qrFileInputRef}
@@ -423,21 +428,21 @@ export const PrivateBandModal: React.FC<PrivateBandModalProps> = ({
                 <button
                   type="button"
                   onClick={handlePickQrImage}
-                  className="w-full min-h-[44px] rounded-xl border border-[#2C352F] bg-[#171B18] text-xs font-semibold text-[#F2F4F2] hover:border-amber-500/60 transition-colors flex items-center justify-center gap-2"
+                  className="w-full min-h-[42px] rounded-xl border border-[#3E2B7A] bg-[#1A1038] text-xs font-semibold text-[#F7F4FF] hover:bg-[#251750] transition-colors flex items-center justify-center gap-2 cursor-pointer"
                 >
-                  <ImageUp className="w-4 h-4 text-amber-400" />
+                  <ImageUp className="w-4 h-4 text-[#FF2E97]" />
                   <span>Elegir imagen con QR</span>
                 </button>
               </div>
             ) : (
               <>
-                <p className="text-xs text-[#949E97] leading-relaxed">
-                  Crea una sala privada o ingresa el nombre corto y contraseña de una existente. Queda oculta para todos y solo funciona mientras haya nodos conectados.
+                <p className="text-xs text-[#BDB2DC] leading-relaxed">
+                  Crea una sala privada para tu crew o ingresa el nombre y clave de una existente.
                 </p>
 
                 <form onSubmit={handleSubmit} className="space-y-3">
                   <div>
-                    <label className="block text-xs text-[#949E97] mb-1">
+                    <label className="block text-xs font-semibold text-[#D8CEF5] mb-1">
                       Nombre corto (máx. 16 caracteres)
                     </label>
                     <input
@@ -445,34 +450,34 @@ export const PrivateBandModal: React.FC<PrivateBandModalProps> = ({
                       maxLength={16}
                       value={shortName}
                       onChange={(e) => setShortName(e.target.value)}
-                      placeholder="Ej. Delta-9"
-                      className="w-full min-h-[44px] rounded-xl border border-[#2C352F] bg-[#0C0E0D] px-3.5 text-sm text-[#F2F4F2] placeholder:text-[#667069] focus:outline-none focus:border-emerald-500"
+                      placeholder="Ej. Crew-Mainstage"
+                      className="w-full min-h-[44px] rounded-xl border border-[#2F205C] bg-[#0B061A] focus:border-[#00E5FF] focus:outline-none px-3.5 text-sm font-medium text-[#F7F4FF] placeholder:text-[#8678B0]"
                       autoFocus
                     />
                   </div>
 
                   <div>
-                    <label className="block text-xs text-[#949E97] mb-1">
+                    <label className="block text-xs font-semibold text-[#D8CEF5] mb-1">
                       Contraseña de cifrado
                     </label>
                     <div className="relative">
-                      <KeyRound className="w-4 h-4 text-[#6B756E] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <KeyRound className="w-4 h-4 text-[#8678B0] absolute left-3.5 top-1/2 -translate-y-1/2" />
                       <input
                         type="password"
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
                         placeholder="Mínimo 4 caracteres"
-                        className="w-full min-h-[44px] rounded-xl border border-[#2C352F] bg-[#0C0E0D] pl-10 pr-3.5 text-sm text-[#F2F4F2] placeholder:text-[#667069] focus:outline-none focus:border-emerald-500"
+                        className="w-full min-h-[44px] rounded-xl border border-[#2F205C] bg-[#0B061A] focus:border-[#00E5FF] focus:outline-none pl-10 pr-3.5 text-sm text-[#F7F4FF] placeholder:text-[#8678B0]"
                       />
                     </div>
                   </div>
 
-                  {error && <p className="text-xs text-red-400">{error}</p>}
+                  {error && <p className="text-xs font-medium text-[#FF7A87]">{error}</p>}
 
                   <button
                     type="submit"
                     disabled={submitting}
-                    className="w-full min-h-[48px] rounded-xl bg-emerald-500 text-[#0C0E0D] text-sm font-bold hover:bg-emerald-400 active:scale-[0.99] transition-all flex items-center justify-center gap-2 disabled:opacity-50"
+                    className="w-full min-h-[46px] rounded-xl bg-gradient-to-r from-[#7C3AED] to-[#E1107A] hover:from-[#8B5CF6] hover:to-[#F41F8B] text-white text-sm font-bold active:scale-[0.99] transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                   >
                     <Plus className="w-4 h-4" />
                     <span>{submitting ? 'Cifrando...' : 'Crear / Entrar y Generar QR'}</span>

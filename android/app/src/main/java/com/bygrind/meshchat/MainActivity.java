@@ -2,6 +2,7 @@ package com.bygrind.meshchat;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
+import android.app.NotificationManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -29,7 +30,13 @@ public class MainActivity extends BridgeActivity {
     private static final int PERMISSIONS_REQUEST_CODE = 4401;
     private static final String PREFS_NAME = "mesh_chat_native_prefs";
     private static final String KEY_ASKED_BATTERY_OPT = "asked_battery_opt";
+    private static final String KEY_ASKED_FULLSCREEN_ALERT = "asked_fullscreen_alert";
     private static final long HARDWARE_PTT_HOLD_MS = 220L;
+    private static volatile boolean inForeground = false;
+
+    public static boolean isInForeground() {
+        return inForeground;
+    }
 
     private final Handler pttHandler = new Handler(Looper.getMainLooper());
     private int activeVolumeKey = 0;
@@ -57,6 +64,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
+        inForeground = true;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         try {
             AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
@@ -75,6 +83,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onPause() {
+        inForeground = false;
         pttHandler.removeCallbacks(startHoldPttRunnable);
         activeVolumeKey = 0;
         if (hardwarePttPressed) {
@@ -139,6 +148,7 @@ public class MainActivity extends BridgeActivity {
                 MeshForegroundService.emitCurrentStatusSnapshot(this);
             }
             requestBatteryOptimizationExemptionIfNeeded();
+            requestFullScreenAmberIntentIfNeeded();
         }
     }
 
@@ -196,6 +206,7 @@ public class MainActivity extends BridgeActivity {
         } else {
             startMeshServiceSafe(false);
             requestBatteryOptimizationExemptionIfNeeded();
+            requestFullScreenAmberIntentIfNeeded();
         }
     }
 
@@ -218,6 +229,26 @@ public class MainActivity extends BridgeActivity {
             startActivity(intent);
         } catch (Exception ignored) {
             // Some custom OEM ROMs block direct battery exemption intents
+        }
+    }
+
+    private void requestFullScreenAmberIntentIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return;
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (nm == null || nm.canUseFullScreenIntent()) {
+            return;
+        }
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        if (prefs.getBoolean(KEY_ASKED_FULLSCREEN_ALERT, false)) {
+            return;
+        }
+        prefs.edit().putBoolean(KEY_ASKED_FULLSCREEN_ALERT, true).apply();
+        try {
+            Intent intent = new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT);
+            intent.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(intent);
+        } catch (Exception ignored) {
+            // Optional OEM permission screen
         }
     }
 
