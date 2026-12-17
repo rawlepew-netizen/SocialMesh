@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useState} from 'react';
+import {useCallback, useEffect, useMemo, useState} from 'react';
 import {
   isNativeAndroidApp,
   startNativeNavigationViaBridge,
@@ -41,10 +41,10 @@ export function useTacticalNav(batterySaver = false): TacticalNavState {
   });
 
   const retryGps = useCallback(() => {
-    setNav((prev) => ({
-      ...prev,
-      gpsStatus: prev.hasFix ? 'ready' : 'searching',
-    }));
+    setNav((prev) => {
+      const nextStatus = prev.hasFix ? 'ready' : 'searching';
+      return prev.gpsStatus === nextStatus ? prev : {...prev, gpsStatus: nextStatus};
+    });
     setAttempt((n) => n + 1);
   }, []);
 
@@ -147,5 +147,5 @@ export function useTacticalNav(batterySaver = false): TacticalNavState {
     };
   }, [attempt, batterySaver]);
 
-  return {...nav, retryGps};
+  return useMemo(() => ({...nav, retryGps}), [nav, retryGps]);
 }

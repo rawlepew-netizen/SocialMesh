@@ -9,16 +9,18 @@ import {
   Repeat,
   RotateCcw,
   Square,
-  Zap,
 } from 'lucide-react';
 import {
   buildMorseSteps,
   buildNativeTorchTimingsMs,
   decodeMorsePattern,
   formatMorseVisual,
+  MORSE_CAM_PRESETS,
   MORSE_REFERENCE_ITEMS,
   MORSE_SPEEDS,
-  normalizeMorseInput,
+  resolveMorseCamPreset,
+  textToMorseDisplay,
+  type MorseCamPreset,
   type MorseSpeedId,
 } from '../lib/morse';
 import {
@@ -28,17 +30,19 @@ import {
 } from '../lib/nativeMeshBridge';
 
 interface MorsePanelProps {
+  isActive?: boolean;
   onSuppressFocusShield: (suppress: boolean) => void;
   onTorchStarted?: () => void;
 }
 
 type ReticleSize = 'sm' | 'md' | 'lg';
 
-interface OpticalLogEntry {
+interface OpticalCamSignal {
   id: string;
-  direction: 'in' | 'out';
-  text: string;
-  createdAt: number;
+  code: string;
+  emoji: string;
+  label: string;
+  seenAt: number;
 }
 
 const RETICLE_RADIUS_RATIO: Record<ReticleSize, number> = {
@@ -47,8 +51,22 @@ const RETICLE_RADIUS_RATIO: Record<ReticleSize, number> = {
   lg: 0.145,
 };
 
-const CAM_QUICK_CHIPS = ['SOS', 'OK', 'AQUI', 'VEN', 'VOY', 'FIESTA', 'CAMP', 'CHELAS'] as const;
-const LIVE_LOG_TTL_MS = 42_000;
+const CAM_SIGNAL_TTL_MS = 9_500;
+const PRESET_GROUPS: Array<{id: MorseCamPreset['group']; label: string}> = [
+  {id: 'clave', label: 'Frases clave'},
+  {id: 'suministros', label: 'Suministros'},
+  {id: 'festival', label: 'Festival'},
+];
+
+function parseCamSignal(raw: string): Omit<OpticalCamSignal, 'id' | 'seenAt'> | null {
+  const cleaned = raw.trim().toUpperCase();
+  if (!cleaned) return null;
+  const matched = resolveMorseCamPreset(cleaned);
+  if (matched) {
+    return {code: matched.code, emoji: matched.emoji, label: matched.label};
+  }
+  return {code: cleaned, emoji: '💡', label: cleaned};
+}
 
 function medianOf(values: number[]): number {
   if (values.length === 0) return 0;
@@ -58,6 +76,7 @@ function medianOf(values: number[]): number {
 }
 
 export const MorsePanel: React.FC<MorsePanelProps> = ({
+  isActive = false,
   onSuppressFocusShield,
   onTorchStarted,
 }) => {
@@ -65,11 +84,11 @@ export const MorsePanel: React.FC<MorsePanelProps> = ({
 
   // --- Synchronized TX / RX optical channel ---
   const [camSpeedId, setCamSpeedId] = useState<MorseSpeedId>('medium');
-  const [camReplyDraft, setCamReplyDraft] = useState('');
+  const [activePresetCode, setActivePresetCode] = useState<string | null>(null);
   const [camReplyNotice, setCamReplyNotice] = useState<string | null>(null);
   const [isCamReplyActive, setIsCamReplyActive] = useState(false);
-  const [loopReply, setLoopReply] = useState(false);
-  const [liveLog, setLiveLog] = useState<OpticalLogEntry[]>([]);
+  const [loopReply, setLoopReply] = useState(true);
+  const [camSignals, setCamSignals] = useState<OpticalCamSignal[]>([]);
 
   const [flashOn, setFlashOn] = useState(false);
   const [activeChar, setActiveChar] = useState<string>('');
@@ -95,6 +114,9 @@ export const MorsePanel: React.FC<MorsePanelProps> = ({
   const sampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
+  const camStartingRef = useRef(false);
+  const wantCamRef = useRef(false);
+  const manualPausedRef = useRef(false);
 
   const camUnitMsRef = useRef(260);
   const reticlePosRef = useRef(reticlePos);
@@ -139,18 +161,18 @@ export const MorsePanel: React.FC<MorsePanelProps> = ({
     sensitivityRef.current = sensitivity;
   }, [sensitivity]);
 
-  // Automatic cleanup of expired optical live messages (no manual clear button needed)
+  // Auto-fade optical signals shown inside the camera viewfinder when light stops
   useEffect(() => {
-    if (liveLog.length === 0) return;
+    if (camSignals.length === 0) return;
     const timer = setInterval(() => {
-      const cutoff = Date.now() - LIVE_LOG_TTL_MS;
-      setLiveLog((prev) => {
-        const next = prev.filter((item) => item.createdAt > cutoff);
+      const cutoff = Date.now() - CAM_SIGNAL_TTL_MS;
+      setCamSignals((prev) => {
+        const next = prev.filter((item) => item.seenAt > cutoff);
         return next.length === prev.length ? prev : next;
       });
-    }, 2000);
+    }, 1000);
     return () => clearInterval(timer);
-  }, [liveLog.length]);
+  }, [camSignals.length]);
 
   const hasTrackTorchCapability = useCallback((): boolean => {
     const track = streamRef.current?.getVideoTracks()[0];
@@ -187,14 +209,39 @@ export const MorsePanel: React.FC<MorsePanelProps> = ({
     void setTrackTorch(false);
     void stopNativeMorseTorchViaBridge();
     setIsCamReplyActive(false);
+    setActivePresetCode(null);
     setFlashOn(false);
     setActiveChar('');
   }, [setTrackTorch]);
 
+  const pushCamSignal = useCallback((rawDecoded: string) => {
+    const parsed = parseCamSignal(rawDecoded);
+    if (!parsed) return;
+    const now = Date.now();
+    setCamSignals((prev) => {
+      const filtered = prev.filter(
+        (item) => !(item.code === parsed.code && item.label === parsed.label)
+      );
+      return [
+        ...filtered.slice(-2),
+        {
+          id: `${now}-${parsed.code}`,
+          ...parsed,
+          seenAt: now,
+        },
+      ];
+    });
+  }, []);
+
   // Two-way flash TX locked to the exact same frequency/unitMs as the RX optical reader
   const startSynchronizedTx = useCallback(
-    async (messageRaw: string) => {
-      const clean = normalizeMorseInput(messageRaw).trim().slice(0, 32);
+    async (preset: MorseCamPreset) => {
+      if (txActiveRef.current && activePresetCode === preset.code) {
+        stopTransmission();
+        return;
+      }
+
+      const clean = preset.code.trim().toUpperCase();
       if (!clean) return;
       const unitMs = selectedCamSpeed.unitMs;
       const steps = buildMorseSteps(clean, unitMs);
@@ -237,16 +284,11 @@ export const MorsePanel: React.FC<MorsePanelProps> = ({
         );
       }
 
-      setLiveLog((prev) => [
-        ...prev.slice(-4),
-        {id: `${Date.now()}-out`, direction: 'out', text: clean, createdAt: Date.now()},
-      ]);
-      setCamReplyDraft('');
-
       txActiveRef.current = true;
       setIsCamReplyActive(true);
+      setActivePresetCode(clean);
 
-      // Deadline-corrected timer eliminates cumulative drift across long words
+      // Deadline-corrected timer eliminates cumulative drift across loops
       let nextDeadline = performance.now();
       const runStep = (idx: number) => {
         if (!txActiveRef.current) return;
@@ -273,6 +315,7 @@ export const MorsePanel: React.FC<MorsePanelProps> = ({
       runStep(0);
     },
     [
+      activePresetCode,
       camActive,
       hasTrackTorchCapability,
       isNative,
@@ -284,26 +327,18 @@ export const MorsePanel: React.FC<MorsePanelProps> = ({
     ]
   );
 
-  const flushPendingDecodedOnStop = useCallback(() => {
+  const clearPendingDecodedOnStop = useCallback(() => {
     const st = detectorRef.current;
-    if (st.symbolBuf.length > 0) {
-      st.decodedBuf = (st.decodedBuf + decodeMorsePattern(st.symbolBuf)).slice(-80);
-      st.symbolBuf = '';
-      setSymbolBuffer('');
-    }
-    const finished = st.decodedBuf.trim();
+    st.symbolBuf = '';
     st.decodedBuf = '';
+    setSymbolBuffer('');
     setDecodedText('');
-    if (finished.length > 0) {
-      setLiveLog((prev) => [
-        ...prev.slice(-4),
-        {id: `${Date.now()}-in`, direction: 'in', text: finished, createdAt: Date.now()},
-      ]);
-    }
+    setCamSignals([]);
   }, []);
 
   const stopCamera = useCallback(() => {
-    flushPendingDecodedOnStop();
+    wantCamRef.current = false;
+    clearPendingDecodedOnStop();
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
@@ -320,7 +355,7 @@ export const MorsePanel: React.FC<MorsePanelProps> = ({
     setCamActive(false);
     setSignalLightOn(false);
     setMeterLevel(0);
-  }, [flushPendingDecodedOnStop]);
+  }, [clearPendingDecodedOnStop]);
 
   useEffect(() => {
     return () => {
@@ -345,10 +380,15 @@ export const MorsePanel: React.FC<MorsePanelProps> = ({
   }, []);
 
   const startCamera = useCallback(async () => {
+    if (streamRef.current || camStartingRef.current) return;
+    camStartingRef.current = true;
+    wantCamRef.current = true;
     setCamError(null);
     stopTransmission();
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      camStartingRef.current = false;
+      wantCamRef.current = false;
       setCamError('Este navegador no permite acceso a la cámara.');
       return;
     }
@@ -380,6 +420,13 @@ export const MorsePanel: React.FC<MorsePanelProps> = ({
         }
       }
 
+      if (!wantCamRef.current) {
+        for (const t of stream.getTracks()) {
+          t.stop();
+        }
+        return;
+      }
+
       const track = stream.getVideoTracks()[0];
       if (track && track.applyConstraints) {
         try {
@@ -392,6 +439,13 @@ export const MorsePanel: React.FC<MorsePanelProps> = ({
         } catch {
           // Ignore unsupported advanced camera constraints
         }
+      }
+
+      if (!wantCamRef.current) {
+        for (const t of stream.getTracks()) {
+          t.stop();
+        }
+        return;
       }
 
       streamRef.current = stream;
@@ -412,12 +466,47 @@ export const MorsePanel: React.FC<MorsePanelProps> = ({
       };
       setCamActive(true);
     } catch {
-      setCamError('No se pudo abrir la cámara trasera. Revisa permisos e inténtalo de nuevo.');
+      if (wantCamRef.current) {
+        setCamError('No se pudo abrir la cámara trasera. Revisa permisos e inténtalo de nuevo.');
+      }
       stopCamera();
     } finally {
+      camStartingRef.current = false;
       setTimeout(() => onSuppressFocusShield(false), 900);
     }
   }, [onSuppressFocusShield, stopCamera, stopTransmission]);
+
+  // Auto-activate camera when entering Morse Cam, auto-deactivate when leaving or backgrounding
+  useEffect(() => {
+    if (isActive) {
+      manualPausedRef.current = false;
+      if (document.visibilityState !== 'hidden') {
+        void startCamera();
+      }
+    } else {
+      manualPausedRef.current = false;
+      stopCamera();
+    }
+  }, [isActive, startCamera, stopCamera]);
+
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        stopCamera();
+      } else if (isActive && !manualPausedRef.current) {
+        void startCamera();
+      }
+    };
+    const handlePageHide = () => {
+      stopCamera();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [isActive, startCamera, stopCamera]);
 
   // Synchronized optical luminance decoder locked directly to camUnitMsRef (no frequency drift)
   useEffect(() => {
@@ -645,7 +734,13 @@ export const MorsePanel: React.FC<MorsePanelProps> = ({
             setDecodedText(st.decodedBuf);
           } else if (st.letterFlushed && !st.wordFlushed && darkElapsed >= unitMs * 5.2) {
             st.wordFlushed = true;
-            if (st.decodedBuf && !st.decodedBuf.endsWith(' ')) {
+            const matchedPreset = resolveMorseCamPreset(st.decodedBuf);
+            if (matchedPreset) {
+              st.messageArchived = true;
+              st.decodedBuf = '';
+              setDecodedText('');
+              pushCamSignal(matchedPreset.code);
+            } else if (st.decodedBuf && !st.decodedBuf.endsWith(' ')) {
               st.decodedBuf = (st.decodedBuf + ' ').slice(-80);
               setDecodedText(st.decodedBuf);
             }
@@ -660,10 +755,7 @@ export const MorsePanel: React.FC<MorsePanelProps> = ({
             st.decodedBuf = '';
             setDecodedText('');
             if (finished.length > 0) {
-              setLiveLog((prev) => [
-                ...prev.slice(-4),
-                {id: `${Date.now()}-in`, direction: 'in', text: finished, createdAt: Date.now()},
-              ]);
+              pushCamSignal(finished);
             }
           }
         }
@@ -686,7 +778,7 @@ export const MorsePanel: React.FC<MorsePanelProps> = ({
         rafRef.current = null;
       }
     };
-  }, [camActive]);
+  }, [camActive, pushCamSignal]);
 
   const handleViewfinderTap = (e: React.PointerEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -698,6 +790,30 @@ export const MorsePanel: React.FC<MorsePanelProps> = ({
   };
 
   const reticlePct = RETICLE_RADIUS_RATIO[reticleSize] * 200;
+  const liveDecodedPreset = useMemo(() => resolveMorseCamPreset(decodedText), [decodedText]);
+  const activePresetObj = useMemo(
+    () => MORSE_CAM_PRESETS.find((p) => p.code === activePresetCode) ?? null,
+    [activePresetCode]
+  );
+  const primaryCamSignal = useMemo(() => {
+    if (liveDecodedPreset) {
+      return {
+        code: liveDecodedPreset.code,
+        emoji: liveDecodedPreset.emoji,
+        label: liveDecodedPreset.label,
+      };
+    }
+    if (camSignals.length > 0) {
+      return camSignals[camSignals.length - 1];
+    }
+    return null;
+  }, [camSignals, liveDecodedPreset]);
+  const secondaryCamSignals = useMemo(() => {
+    if (!primaryCamSignal) return [];
+    return camSignals.filter(
+      (sig) => !(sig.code === primaryCamSignal.code && sig.label === primaryCamSignal.label)
+    );
+  }, [camSignals, primaryCamSignal]);
 
   return (
     <section
@@ -796,15 +912,45 @@ export const MorsePanel: React.FC<MorsePanelProps> = ({
                 Señal {Math.round((meterLevel / 255) * 100)}%
               </div>
 
-              {/* Live optical subtitle */}
-              <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#050414] via-[#050414]/80 to-transparent px-3 pt-7 pb-2.5 pointer-events-none">
-                <div className="font-mono text-base font-extrabold text-white tracking-wider truncate">
-                  {decodedText || (
-                    <span className="text-xs font-sans font-normal tracking-normal text-[#C8C2F0]">
-                      Centra la mira en la linterna · usa el mismo canal ({selectedCamSpeed.label})
-                    </span>
-                  )}
-                </div>
+              {/* Live optical HUD directly on camera feed */}
+              <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#050414]/95 via-[#050414]/70 to-transparent px-3 pt-8 pb-2.5 pointer-events-none space-y-1.5">
+                {secondaryCamSignals.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {secondaryCamSignals.map((sig) => (
+                      <span
+                        key={sig.id}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#07061C]/85 border border-[#00E5FF]/40 text-[11px] font-bold text-[#D9FAFF]"
+                      >
+                        <span className="text-sm leading-none">{sig.emoji}</span>
+                        <span>{sig.label}</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {primaryCamSignal ? (
+                  <div className="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-[#07061C]/90 border border-[#19F59E]/70 shadow-[0_4px_18px_rgba(0,0,0,0.65)] max-w-full">
+                    <span className="text-2xl leading-none shrink-0">{primaryCamSignal.emoji}</span>
+                    <div className="min-w-0">
+                      <div className="text-sm font-display font-extrabold text-white tracking-tight truncate">
+                        {primaryCamSignal.label}
+                      </div>
+                      <div className="text-[10px] font-mono font-bold text-[#19F59E] tracking-wider">
+                        {primaryCamSignal.code}
+                        {decodedText && !liveDecodedPreset ? ` · ${decodedText}` : ''}
+                      </div>
+                    </div>
+                  </div>
+                ) : decodedText ? (
+                  <div className="font-mono text-base font-extrabold text-white tracking-wider truncate">
+                    {decodedText}
+                  </div>
+                ) : (
+                  <div className="text-xs font-sans text-[#C8C2F0] truncate">
+                    Centra la mira en la linterna · canal {selectedCamSpeed.label}
+                  </div>
+                )}
+
                 <div className="font-mono text-xs font-bold text-[#19F59E] tracking-widest min-h-[16px]">
                   {symbolBuffer ? formatMorseVisual(symbolBuffer) : '· · ·'}
                 </div>
@@ -832,7 +978,15 @@ export const MorsePanel: React.FC<MorsePanelProps> = ({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => (camActive ? stopCamera() : void startCamera())}
+            onClick={() => {
+              if (camActive) {
+                manualPausedRef.current = true;
+                stopCamera();
+              } else {
+                manualPausedRef.current = false;
+                void startCamera();
+              }
+            }}
             className={`flex-1 min-h-[40px] px-3 rounded-xl font-display text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
               camActive
                 ? 'bg-[#1D194E] hover:bg-[#272266] text-[#F8F7FF] border border-[#3E358E]'
@@ -865,62 +1019,25 @@ export const MorsePanel: React.FC<MorsePanelProps> = ({
           )}
         </div>
 
-        {/* Auto-clearing live log (messages auto-expire silently after 42s) */}
-        <div className="rounded-xl bg-[#07061C] border border-[#2B2568] p-2.5 space-y-2">
-          <div className="flex items-center justify-between text-[11px]">
-            <span className="font-bold text-[#C8C2F0]">Mensajes en vivo</span>
-            <span className="font-mono text-[10px] text-[#7A73AA]">Auto-limpieza</span>
-          </div>
-
-          <div className="max-h-24 overflow-y-auto space-y-1.5 pr-0.5">
-            {liveLog.map((entry) => (
-              <div
-                key={entry.id}
-                className={`flex ${entry.direction === 'out' ? 'justify-end' : 'justify-start'}`}
-              >
-                <span
-                  className={`px-2.5 py-1 rounded-lg font-mono text-xs font-bold tracking-wide max-w-[90%] break-words ${
-                    entry.direction === 'out'
-                      ? 'bg-[#FF1E7A]/22 border border-[#FF1E7A]/55 text-[#FFD9E9]'
-                      : 'bg-[#00E5FF]/16 border border-[#00E5FF]/50 text-[#E0FBFF]'
-                  }`}
-                >
-                  {entry.text}
-                </span>
-              </div>
-            ))}
-            {decodedText && (
-              <div className="flex justify-start">
-                <span className="px-2.5 py-1 rounded-lg font-mono text-xs font-bold tracking-wide bg-[#19F59E]/18 border border-[#19F59E]/60 text-[#E6FFF5] break-words">
-                  {decodedText}
-                  <span className="text-[#19F59E] ml-1">▌</span>
-                </span>
-              </div>
-            )}
-            {liveLog.length === 0 && !decodedText && (
-              <p className="text-[11px] text-[#8E86BE]">
-                Los mensajes leídos y enviados aparecen aquí y se limpian solos.
-              </p>
-            )}
-          </div>
-        </div>
-
-        {/* Simultaneous flash reply bar */}
-        <div className="rounded-xl bg-[#14113B] border border-[#2F2872] p-2.5 space-y-2">
+        {/* Preset-only synchronized flash loop transmitter */}
+        <div className="rounded-xl bg-[#14113B] border border-[#2F2872] p-2.5 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-bold text-[#F8F7FF] flex items-center gap-1.5">
               <Flashlight className="w-3.5 h-3.5 text-[#19F59E]" />
-              Responder con flash
+              Mensajes rápidos con flash
             </span>
             <div className="flex items-center gap-1.5">
               {isCamReplyActive && (
-                <span className="inline-flex items-center gap-1.5 text-[10px] font-mono font-bold text-[#19F59E]">
+                <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold text-[#19F59E]">
                   <span
                     className={`w-2.5 h-2.5 rounded-full ${
                       flashOn ? 'bg-[#19F59E] shadow-[0_0_10px_#19F59E]' : 'bg-[#2B2568]'
                     }`}
                   />
-                  {activeChar || '·'}
+                  {activePresetObj
+                    ? `${activePresetObj.emoji} ${activePresetObj.label}`
+                    : activePresetCode}{' '}
+                  {activeChar ? `· ${activeChar}` : ''}
                 </span>
               )}
               <button
@@ -939,64 +1056,60 @@ export const MorsePanel: React.FC<MorsePanelProps> = ({
                 <Repeat className="w-3 h-3" />
                 Bucle
               </button>
+              {isCamReplyActive && (
+                <button
+                  type="button"
+                  onClick={stopTransmission}
+                  className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#FF1E7A] hover:bg-[#FF3D8E] text-white flex items-center gap-1 cursor-pointer"
+                >
+                  <Square className="w-2.5 h-2.5 fill-current" />
+                  Parar
+                </button>
+              )}
             </div>
           </div>
 
-          <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
-            {CAM_QUICK_CHIPS.map((preset) => (
-              <button
-                key={preset}
-                type="button"
-                onClick={() => void startSynchronizedTx(preset)}
-                className="px-2.5 py-1 rounded-lg bg-[#07061C] hover:bg-[#1E1A54] border border-[#2E276E] text-[10px] font-mono font-bold text-[#00E5FF] whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {preset}
-              </button>
-            ))}
+          <div className="space-y-2">
+            {PRESET_GROUPS.map((group) => {
+              const items = MORSE_CAM_PRESETS.filter((p) => p.group === group.id);
+              return (
+                <div key={group.id} className="space-y-1">
+                  <div className="text-[10px] font-semibold text-[#9E97CE] px-0.5">
+                    {group.label}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {items.map((preset) => {
+                      const isActive = isCamReplyActive && activePresetCode === preset.code;
+                      return (
+                        <button
+                          key={preset.code}
+                          type="button"
+                          onClick={() => void startSynchronizedTx(preset)}
+                          className={`rounded-xl px-2.5 py-2 border text-left transition-colors cursor-pointer flex items-center justify-between gap-1.5 ${
+                            isActive
+                              ? 'bg-[#19F59E]/18 border-[#19F59E] text-white shadow-[0_0_12px_rgba(25,245,158,0.28)]'
+                              : 'bg-[#07061C] hover:bg-[#1E1A54] border-[#2E276E] text-[#E6E2FF]'
+                          }`}
+                        >
+                          <span className="min-w-0 flex items-center gap-1.5">
+                            <span className="text-sm leading-none shrink-0">{preset.emoji}</span>
+                            <span className="text-[11px] font-bold truncate">{preset.label}</span>
+                          </span>
+                          <span
+                            className={`text-[9px] font-mono font-bold shrink-0 ${
+                              isActive ? 'text-[#19F59E]' : 'text-[#00E5FF]'
+                            }`}
+                          >
+                            {preset.code} · {textToMorseDisplay(preset.code)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
           </div>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (isCamReplyActive) {
-                stopTransmission();
-              } else {
-                void startSynchronizedTx(camReplyDraft);
-              }
-            }}
-            className="flex items-center gap-1.5"
-          >
-            <input
-              type="text"
-              maxLength={32}
-              value={camReplyDraft}
-              onChange={(e) => setCamReplyDraft(e.target.value)}
-              placeholder="Mensaje corto (ej. AQUI)"
-              aria-label="Responder en vivo con flash"
-              className="flex-1 min-w-0 min-h-[38px] rounded-xl bg-[#07061C] border border-[#2E276E] focus:border-[#19F59E] focus:outline-none px-3 text-xs font-semibold uppercase tracking-wide text-[#F8F7FF] placeholder:normal-case placeholder:font-normal placeholder:text-[#7A73AA]"
-            />
-            <button
-              type="submit"
-              disabled={!isCamReplyActive && !normalizeMorseInput(camReplyDraft).trim()}
-              className={`min-h-[38px] px-3 rounded-xl text-xs font-bold flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-35 ${
-                isCamReplyActive
-                  ? 'bg-[#FF1E7A] text-white'
-                  : 'bg-[#19F59E] hover:bg-[#49FFBA] text-[#050414]'
-              }`}
-            >
-              {isCamReplyActive ? (
-                <>
-                  <Square className="w-3.5 h-3.5 fill-current" />
-                  Parar
-                </>
-              ) : (
-                <>
-                  <Zap className="w-3.5 h-3.5" />
-                  Flash
-                </>
-              )}
-            </button>
-          </form>
 
           {camReplyNotice && (
             <p className="text-[10px] text-[#FFB800] leading-snug">{camReplyNotice}</p>

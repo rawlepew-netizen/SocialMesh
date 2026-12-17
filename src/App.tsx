@@ -27,7 +27,11 @@ import {getBandCipherCode} from './lib/crypto';
 import {getPeerColor} from './lib/peerColors';
 import {triggerRadarProximityPulse, triggerSpotDoubleVibration} from './lib/audioRadio';
 import {haversineMeters} from './lib/tacticalMap';
-import {getSocialSpotCategory} from './lib/socialSpots';
+import {
+  FLASH_ALERT_TTL_SECONDS,
+  getSocialSpotCategory,
+  type FlashAlertPreset,
+} from './lib/socialSpots';
 import {useMeshNetwork} from './hooks/useMeshNetwork';
 import {useTacticalNav} from './hooks/useTacticalNav';
 import {useOnlineStatus} from './hooks/usePWAInstall';
@@ -56,6 +60,7 @@ export default function App() {
     null
   );
   const [amberModalOpen, setAmberModalOpen] = useState(false);
+  const [focusedFlashId, setFocusedFlashId] = useState<string | null>(null);
   const [privateModalOpen, setPrivateModalOpen] = useState(false);
   const [sharePrivateTarget, setSharePrivateTarget] = useState<PrivateBandConfig | null>(null);
   const [privacyLocked, setPrivacyLocked] = useState(false);
@@ -96,10 +101,10 @@ export default function App() {
     reconnectMesh,
     decodedMessages,
     socialSpots,
+    flashAlerts,
     spotReactions,
     publishSocialSpot,
     toggleSpotReaction,
-    removeLocalSocialSpot,
     activePush,
     dismissActivePush,
     playingPacketId,
@@ -404,8 +409,27 @@ export default function App() {
     await sendPacket('photo', {base64, mimeType}, ttlSeconds);
   };
 
-  const handleSendBuzz = async (text: string, ttlSeconds: number) => {
-    await sendPacket('amber', {text}, ttlSeconds);
+  const handleSendBuzz = async (
+    preset: FlashAlertPreset,
+    lat: number,
+    lng: number,
+    accM: number
+  ): Promise<boolean> => {
+    return sendPacket(
+      'amber',
+      {
+        text: `${preset.emoji} ${preset.text}`,
+        flash: {
+          presetId: preset.id,
+          emoji: preset.emoji,
+          color: preset.color,
+          lat,
+          lng,
+          accM,
+        },
+      },
+      FLASH_ALERT_TTL_SECONDS
+    );
   };
 
   const navigateToSection = (tab: MobileTab, elementId?: string) => {
@@ -418,6 +442,21 @@ export default function App() {
       }
     });
   };
+
+  const handleGoToFlashMap = useCallback((flashId: string) => {
+    setFocusedFlashId(flashId);
+    setMobileTab('mapa');
+    requestAnimationFrame(() => {
+      const el = document.getElementById('panel-mapa');
+      if (el) {
+        el.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+      }
+    });
+  }, []);
+
+  const handleClearFocusedFlash = useCallback(() => {
+    setFocusedFlashId(null);
+  }, []);
 
   const handleSelectBand = (id: BandId) => {
     setBandId(id);
@@ -435,7 +474,7 @@ export default function App() {
   };
 
   const pendingInviteCount = incomingRadarRequests.length;
-  const activeSpotCount = socialSpots.length;
+  const activeSpotCount = socialSpots.length + flashAlerts.length;
 
   const mobileNavTabs = useMemo(() => {
     const base: Array<{id: MobileTab; label: string; Icon: typeof Radio}> = [
@@ -822,11 +861,11 @@ export default function App() {
 
                     {(() => {
                       let statusTone = 'mesh-blink-gray-blue';
-                      let pillLabel = 'Mesh';
+                      let pillLabel = 'Nodo activo';
                       let noticeText =
                         connectionState === 'connected'
-                          ? `Enlace local activo (${socialSpots.length + decodedMessages.length} en caché RAM).`
-                          : 'Buscando enlace local entre dispositivos.';
+                          ? `Nodo activo (${socialSpots.length + decodedMessages.length} en caché RAM).`
+                          : 'Nodo activo · buscando enlace local entre dispositivos.';
 
                       if (isNativeAndroid) {
                         if (!nativeMeshStatus || !nativeMeshStatus.permissionsGranted) {
@@ -847,31 +886,31 @@ export default function App() {
                             'border-[#C084FC]/70 bg-[#22123E] text-[#E6CEFF] hover:bg-[#2E1952]';
                           pillLabel =
                             nativeMeshStatus.connectedPeers > 0
-                              ? `Nodo ${nativeMeshStatus.connectedPeers}`
-                              : 'Nodo Off';
-                          noticeText = `Nodo pasivo offline activo · ${nativeMeshStatus.connectedPeers} enlazado(s) · ${nativeMeshStatus.cachedPackets} en caché RAM.`;
+                              ? `Nodo activo · ${nativeMeshStatus.connectedPeers}`
+                              : 'Nodo activo';
+                          noticeText = `Nodo activo para los demás (sin recibir mensajes) · ${nativeMeshStatus.connectedPeers} enlazado(s) · ${nativeMeshStatus.cachedPackets} en caché RAM.`;
                         } else if (nativeMeshStatus.connectedPeers >= 1) {
                           statusTone =
                             'border-[#BFFF00] bg-[#1A2912] text-[#BFFF00] hover:bg-[#233818]';
-                          pillLabel = `BT ${nativeMeshStatus.connectedPeers}`;
+                          pillLabel = `Nodo activo · ${nativeMeshStatus.connectedPeers}`;
                           noticeText = `${nativeMeshStatus.connectedPeers} nodo(s) Bluetooth conectado(s) · ${nativeMeshStatus.cachedPackets} paquetes en relevo RAM.`;
                         } else if (nativeMeshStatus.discoveredPeers > 0) {
                           statusTone =
                             'border-[#00E5FF] bg-[#082230] text-[#00E5FF] hover:bg-[#0D3044]';
-                          pillLabel = `${nativeMeshStatus.discoveredPeers} cerca`;
+                          pillLabel = 'Nodo activo';
                           noticeText = `${nativeMeshStatus.discoveredPeers} teléfono(s) detectado(s) cerca, enlazando Bluetooth...`;
                         } else {
-                          pillLabel = 'BT';
-                          noticeText = `Nodo Bluetooth buscando compañeros (${nativeMeshStatus.cachedPackets} en caché RAM).`;
+                          pillLabel = 'Nodo activo';
+                          noticeText = `Nodo activo buscando compañeros (${nativeMeshStatus.cachedPackets} en caché RAM).`;
                         }
                       } else if (isRadioOffline) {
                         statusTone = 'border-[#C084FC]/70 bg-[#22123E] text-[#E6CEFF]';
-                        pillLabel = 'Offline';
-                        noticeText = 'Radio silenciada: solo nodo pasivo en RAM.';
+                        pillLabel = 'Nodo activo';
+                        noticeText = 'Nodo activo para los demás (sin recibir mensajes nuevos).';
                       } else if (connectionState === 'connected') {
                         statusTone =
                           'border-[#00E5FF] bg-[#082230] text-[#00E5FF] hover:bg-[#0D3044]';
-                        pillLabel = 'Activo';
+                        pillLabel = 'Nodo activo';
                       }
 
                       return (
@@ -958,13 +997,15 @@ export default function App() {
                 selfDeviceId={deviceId}
                 isRadioOffline={isRadioOffline}
                 spots={socialSpots}
+                flashAlerts={flashAlerts}
+                focusedFlashId={focusedFlashId}
+                onClearFocusedFlash={handleClearFocusedFlash}
                 spotReactions={spotReactions}
                 nearbySpotAlert={nearbySpotAlert}
                 linkedPeerIds={linkedPeerIds}
                 outgoingRadarTargetIds={outgoingRadarTargetIds}
                 onPublishSpot={publishSocialSpot}
                 onToggleSpotReaction={toggleSpotReaction}
-                onRemoveLocalSpot={removeLocalSocialSpot}
                 onRequestRadarLink={requestRadarLink}
                 onOpenRadarPeer={handleOpenRadarPeer}
                 onSuppressFocusShield={setSuppressFocusShield}
@@ -978,7 +1019,16 @@ export default function App() {
               id="panel-morse"
               className={mobileTab === 'morse' ? 'block' : 'hidden lg:block'}
             >
-              <MorsePanel onSuppressFocusShield={setSuppressFocusShield} />
+              <MorsePanel
+                isActive={
+                  mobileTab === 'morse' &&
+                  gender !== null &&
+                  !privacyLocked &&
+                  !amberModalOpen &&
+                  !privateModalOpen
+                }
+                onSuppressFocusShield={setSuppressFocusShield}
+              />
             </div>
 
             <div
@@ -1105,8 +1155,9 @@ export default function App() {
       <AmberComposerModal
         open={amberModalOpen}
         band={activeBand}
+        nav={nav}
         onClose={() => setAmberModalOpen(false)}
-        onSendBuzz={handleSendBuzz}
+        onSendFlashAlert={handleSendBuzz}
       />
 
       <PrivateBandModal
@@ -1121,6 +1172,7 @@ export default function App() {
         push={activePush}
         selfCallsign={callsign}
         onDismiss={dismissActivePush}
+        onGoToFlashMap={handleGoToFlashMap}
       />
     </div>
   );

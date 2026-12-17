@@ -68,6 +68,42 @@ export function saveGender(gender: UserGender): void {
 export const SPOT_TTL_SECONDS = 900;
 export const SPOT_TTL_MS = SPOT_TTL_SECONDS * 1000;
 
+/** Alert Flash waypoints expire automatically after 30 seconds in RAM. */
+export const FLASH_ALERT_TTL_SECONDS = 30;
+export const FLASH_ALERT_TTL_MS = FLASH_ALERT_TTL_SECONDS * 1000;
+
+export interface FlashAlertPreset {
+  id: string;
+  emoji: string;
+  text: string;
+  color: string;
+}
+
+export const FLASH_ALERT_PRESETS: FlashAlertPreset[] = [
+  {id: 'fiesta', emoji: '🎉', text: 'Aquí se armó la fiesta', color: '#FF2E97'},
+  {id: 'chelas', emoji: '🍻', text: 'Aquí hay chelas / barra', color: '#FFE600'},
+  {id: 'dulces', emoji: '🍬', text: 'Aquí hay dulces', color: '#FF66C4'},
+  {id: 'agua', emoji: '💧', text: 'Aquí hay agua / sombra', color: '#00E5FF'},
+  {id: 'pila', emoji: '🔋', text: '¿Quién trae pila o cable?', color: '#19F59E'},
+  {id: 'cita', emoji: '💋', text: 'Busco plan o cita por aquí', color: '#F04BFF'},
+  {id: 'pelea', emoji: '🥊', text: 'Pelea cerca de este punto', color: '#FF4757'},
+  {id: 'polis', emoji: '🚓', text: 'Polis / seguridad cerca', color: '#3B82F6'},
+  {id: 'accidente', emoji: '🚑', text: 'Accidente / ayuda médica', color: '#FF6B00'},
+];
+
+export interface FlashAlertWaypoint {
+  id: string;
+  bandId: string;
+  presetId: string;
+  emoji: string;
+  color: string;
+  lat: number;
+  lng: number;
+  accM: number;
+  createdAt: number;
+  expiresAt: number;
+}
+
 export type SocialSpotCategoryId =
   | 'fiesta'
   | 'prendido'
@@ -195,7 +231,7 @@ export interface SocialSpot {
   expiresAt: number;
 }
 
-export type SpotReactionId = 'like' | 'fire' | 'party' | 'drinks' | 'love' | 'omw' | 'look';
+export type SpotReactionId = 'like';
 
 export interface SpotReactionSpec {
   id: SpotReactionId;
@@ -205,24 +241,10 @@ export interface SpotReactionSpec {
 
 export const SPOT_REACTIONS: SpotReactionSpec[] = [
   {id: 'like', emoji: '❤️', label: 'Like'},
-  {id: 'fire', emoji: '🔥', label: 'Prendido'},
-  {id: 'party', emoji: '🎉', label: 'Fiesta'},
-  {id: 'drinks', emoji: '🍻', label: 'Chelas'},
-  {id: 'love', emoji: '😍', label: 'Top'},
-  {id: 'omw', emoji: '🏃', label: 'Voy'},
-  {id: 'look', emoji: '👀', label: 'Ojo'},
 ];
 
 export function isSpotReactionId(val: unknown): val is SpotReactionId {
-  return (
-    val === 'like' ||
-    val === 'fire' ||
-    val === 'party' ||
-    val === 'drinks' ||
-    val === 'love' ||
-    val === 'omw' ||
-    val === 'look'
-  );
+  return val === 'like';
 }
 
 export interface PrivateTentPin {

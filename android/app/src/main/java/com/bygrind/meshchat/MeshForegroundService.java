@@ -1109,12 +1109,12 @@ public class MeshForegroundService extends Service {
             String body;
             if (radioOffline) {
                 body = count > 0
-                    ? "Nodo pasivo offline · relevando con " + count + " nodos"
-                    : "Nodo pasivo offline · buscando enlaces Bluetooth";
+                    ? "Nodo activo · relevando con " + count + " nodos"
+                    : "Nodo activo · buscando enlaces Bluetooth";
             } else if (count > 0) {
-                body = "Nodo Bluetooth activo · " + count + (count == 1 ? " conectado" : " conectados");
+                body = "Nodo activo · " + count + (count == 1 ? " conectado" : " conectados");
             } else {
-                body = "Malla P2P Bluetooth buscando nodos cercanos";
+                body = "Nodo activo · buscando nodos cercanos";
             }
             if (body.equals(lastNotificationText)) return;
             lastNotificationText = body;
@@ -1255,8 +1255,8 @@ public class MeshForegroundService extends Service {
                     | Intent.FLAG_ACTIVITY_NO_HISTORY
             );
             alertIntent.putExtra(AmberAlertActivity.EXTRA_PACKET_ID, packetId != null ? packetId : "");
-            alertIntent.putExtra(AmberAlertActivity.EXTRA_CALLSIGN, senderCallsign != null ? senderCallsign : "Nodo Mesh");
-            alertIntent.putExtra(AmberAlertActivity.EXTRA_MESSAGE, (messageText != null && !messageText.isEmpty()) ? messageText : "ALERTA AMBER");
+            alertIntent.putExtra(AmberAlertActivity.EXTRA_CALLSIGN, "Alert Flash");
+            alertIntent.putExtra(AmberAlertActivity.EXTRA_MESSAGE, (messageText != null && !messageText.isEmpty()) ? messageText : "ALERT FLASH");
 
             int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -1264,8 +1264,8 @@ public class MeshForegroundService extends Service {
             }
             PendingIntent fullScreenPending = PendingIntent.getActivity(this, AMBER_NOTIFICATION_ID, alertIntent, pendingFlags);
 
-            String title = "⚠ ZUMBIDO URGENTE · " + (senderCallsign != null ? senderCallsign : "Nodo Mesh");
-            String body = (messageText != null && !messageText.isEmpty()) ? messageText : "Alerta prioritaria recibida";
+            String title = "⚡ Alert Flash";
+            String body = (messageText != null && !messageText.isEmpty()) ? messageText : "Alerta recibida";
 
             Notification notification = new NotificationCompat.Builder(this, CHANNEL_AMBER_ID)
                 .setContentTitle(title)

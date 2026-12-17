@@ -22,7 +22,7 @@ import {
   loadPrivateTentPin,
   savePrivateTentPin,
   SOCIAL_SPOT_CATEGORIES,
-  SPOT_REACTIONS,
+  type FlashAlertWaypoint,
   type PrivateTentPin,
   type SocialSpot,
   type SocialSpotCategoryId,
@@ -35,6 +35,9 @@ interface SocialSpotRadarMapProps {
   selfDeviceId: string;
   isRadioOffline: boolean;
   spots: SocialSpot[];
+  flashAlerts: FlashAlertWaypoint[];
+  focusedFlashId?: string | null;
+  onClearFocusedFlash?: () => void;
   spotReactions: Record<string, Partial<Record<SpotReactionId, string[]>>>;
   nearbySpotAlert: {spotId: string; label: string; distM: number} | null;
   linkedPeerIds: string[];
@@ -53,7 +56,6 @@ interface SocialSpotRadarMapProps {
     reactionId: SpotReactionId,
     spotExpiresAt: number
   ) => Promise<void>;
-  onRemoveLocalSpot: (spotId: string) => void;
   onRequestRadarLink: (targetDeviceId: string) => Promise<void>;
   onOpenRadarPeer: (deviceId: string) => void;
   onSuppressFocusShield: (suppress: boolean) => void;
@@ -112,13 +114,15 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
   selfDeviceId,
   isRadioOffline,
   spots,
+  flashAlerts,
+  focusedFlashId,
+  onClearFocusedFlash,
   spotReactions,
   nearbySpotAlert,
   linkedPeerIds,
   outgoingRadarTargetIds,
   onPublishSpot,
   onToggleSpotReaction,
-  onRemoveLocalSpot,
   onRequestRadarLink,
   onOpenRadarPeer,
   onSuppressFocusShield,
@@ -126,6 +130,7 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
   const [rangeM, setRangeM] = useState<(typeof ZOOM_OPTIONS_M)[number]>(100);
   const [filterCat, setFilterCat] = useState<SocialSpotCategoryId | 'all'>('all');
   const [selectedSpotId, setSelectedSpotId] = useState<string | null>(null);
+  const [selectedFlashId, setSelectedFlashId] = useState<string | null>(null);
   const [tentPin, setTentPin] = useState<PrivateTentPin | null>(() => loadPrivateTentPin());
   const [tentModalOpen, setTentModalOpen] = useState(false);
   const [tentNotice, setTentNotice] = useState<string | null>(null);
@@ -141,13 +146,26 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    const t = setInterval(() => setNowMs(Date.now()), 5000);
+    const t = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
+
+  useEffect(() => {
+    if (focusedFlashId) {
+      setSelectedSpotId(null);
+      setSelectedFlashId(focusedFlashId);
+      onClearFocusedFlash?.();
+    }
+  }, [focusedFlashId, onClearFocusedFlash]);
 
   const liveSpots = useMemo(
     () => spots.filter((s) => s.expiresAt > nowMs),
     [spots, nowMs]
+  );
+
+  const liveFlashAlerts = useMemo(
+    () => flashAlerts.filter((f) => f.expiresAt > nowMs),
+    [flashAlerts, nowMs]
   );
 
   const visibleSpots = useMemo(() => {
@@ -163,6 +181,11 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
   const selectedSpot = useMemo(
     () => liveSpots.find((s) => s.id === selectedSpotId) ?? null,
     [liveSpots, selectedSpotId]
+  );
+
+  const selectedFlash = useMemo(
+    () => liveFlashAlerts.find((f) => f.id === selectedFlashId) ?? null,
+    [liveFlashAlerts, selectedFlashId]
   );
 
   const heading = nav.hasHeading ? nav.headingDeg : 0;
@@ -201,19 +224,11 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
 
         const ranked = [...c.spots]
           .map((s) => {
-            const rx = spotReactions[s.id];
-            const likes = rx?.like?.length ?? 0;
-            let totalRx = 0;
-            if (rx) {
-              for (const spec of SPOT_REACTIONS) {
-                totalRx += rx[spec.id]?.length ?? 0;
-              }
-            }
-            return {spot: s, likes, totalRx};
+            const likes = spotReactions[s.id]?.like?.length ?? 0;
+            return {spot: s, likes};
           })
           .sort((a, b) => {
             if (b.likes !== a.likes) return b.likes - a.likes;
-            if (b.totalRx !== a.totalRx) return b.totalRx - a.totalRx;
             return b.spot.createdAt - a.spot.createdAt;
           });
 
@@ -272,6 +287,24 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
       return {spot, distM, bearing, clamped, xPct, yPct, ghostOpacity};
     });
   }, [heading, nav.lat, nav.lng, nowMs, rangeM, visibleSpots]);
+
+  // Map 30s anonymous Alert Flash waypoints into the same radar grid (emoji-only pin, no text)
+  const plottedFlashAlerts = useMemo(() => {
+    return liveFlashAlerts.map((flash) => {
+      const distM = haversineMeters(nav.lat, nav.lng, flash.lat, flash.lng);
+      const bearing = bearingDeg(nav.lat, nav.lng, flash.lat, flash.lng);
+      const clamped = distM > rangeM;
+      const norm = clamped ? 0.94 : distM <= 2 ? 0.04 : Math.max(0.14, distM / rangeM);
+      const radiusPct = norm * 37;
+      const relRad = ((bearing - heading - 90) * Math.PI) / 180;
+      const xPct = Math.max(13, Math.min(87, 50 + Math.cos(relRad) * radiusPct));
+      const yPct = Math.max(14, Math.min(86, 50 + Math.sin(relRad) * radiusPct));
+      const remainingMs = Math.max(0, flash.expiresAt - nowMs);
+      const fadeOpacity =
+        remainingMs < 6_000 ? Math.max(0.45, 0.45 + (remainingMs / 6_000) * 0.55) : 1;
+      return {flash, distM, bearing, clamped, xPct, yPct, fadeOpacity};
+    });
+  }, [heading, liveFlashAlerts, nav.lat, nav.lng, nowMs, rangeM]);
 
   const plottedTent = useMemo(() => {
     if (!tentPin) return null;
@@ -397,6 +430,7 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
           <p className="text-xs text-[#9E97CE] font-mono tabular-nums truncate mt-0.5">
             Abierto a todo {band.name} · {liveSpots.length}{' '}
             {liveSpots.length === 1 ? 'spot' : 'spots'}
+            {liveFlashAlerts.length > 0 ? ` · ⚡ ${liveFlashAlerts.length} flash` : ''}
             {hotZones.length > 0
               ? ` · 🔥 ${hotZones.length} ${hotZones.length === 1 ? 'zona en llamas' : 'zonas en llamas'}`
               : ' · desaparecen en 15 min'}
@@ -622,20 +656,6 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
               const likeCount = likeSenders.length;
               const userLiked = likeSenders.includes(selfDeviceId);
               const isCrowned = crownedMap.has(spot.id);
-              let otherRxTotal = 0;
-              let topOtherEmoji = '';
-              let topOtherCount = 0;
-              if (rxMap) {
-                for (const spec of SPOT_REACTIONS) {
-                  if (spec.id === 'like') continue;
-                  const cnt = rxMap[spec.id]?.length ?? 0;
-                  otherRxTotal += cnt;
-                  if (cnt > topOtherCount) {
-                    topOtherCount = cnt;
-                    topOtherEmoji = spec.emoji;
-                  }
-                }
-              }
               return (
                 <div
                   key={spot.id}
@@ -687,11 +707,6 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
                     >
                       {cat.emoji}
                     </span>
-                    {otherRxTotal > 0 && (
-                      <span className="absolute -top-1.5 -left-2 px-1 py-0.5 rounded-full bg-[#060310] border border-[#FFB800]/75 text-[9px] font-mono font-extrabold text-[#FFD97D] shadow-md pointer-events-none">
-                        {topOtherEmoji}
-                      </span>
-                    )}
                     <button
                       type="button"
                       disabled={isRadioOffline}
@@ -736,8 +751,37 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
               );
             })}
 
+            {/* 30-second anonymous Alert Flash emoji waypoints (emoji only, zero text, zero sender) */}
+            {plottedFlashAlerts.map(({flash, clamped, xPct, yPct, fadeOpacity}) => {
+              const isSelected = selectedFlashId === flash.id;
+              return (
+                <button
+                  key={flash.id}
+                  type="button"
+                  onClick={() =>
+                    setSelectedFlashId((cur) => (cur === flash.id ? null : flash.id))
+                  }
+                  aria-label={`Alert Flash ${flash.emoji}`}
+                  style={{
+                    left: `${xPct}%`,
+                    top: `${yPct}%`,
+                    opacity: clamped ? fadeOpacity * 0.88 : fadeOpacity,
+                    borderColor: isSelected ? '#FFFFFF' : flash.color,
+                    boxShadow: isSelected
+                      ? `0 0 24px ${flash.color}, 0 0 10px rgba(255,255,255,0.9)`
+                      : `0 0 18px ${flash.color}CC`,
+                  }}
+                  className={`absolute -translate-x-1/2 -translate-y-1/2 z-[26] w-11 h-11 rounded-full border-2 bg-[#07061C]/95 flex items-center justify-center text-xl leading-none cursor-pointer transition-transform hover:scale-110 active:scale-95 ${
+                    isSelected ? 'scale-115 ring-2 ring-white/80' : ''
+                  }`}
+                >
+                  <span aria-hidden="true">{flash.emoji}</span>
+                </button>
+              );
+            })}
+
             {/* Minimal GPS line inside bottom edge when empty */}
-            {liveSpots.length === 0 && (
+            {liveSpots.length === 0 && liveFlashAlerts.length === 0 && (
               <div className="absolute inset-x-6 bottom-5 pointer-events-none rounded-xl bg-[#060310]/88 border border-[#342362] px-3 py-2 text-center text-xs text-[#DDD6F3]">
                 Mapa despejado en {band.name}. Sube la primera foto para marcar el ambiente.
               </div>
@@ -769,6 +813,51 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
           )}
         </div>
       </div>
+
+      {selectedFlash && (
+        <div
+          style={{borderColor: selectedFlash.color}}
+          className="w-full rounded-xl bg-[#0B122C] border px-3.5 py-2.5 flex items-center justify-between gap-3 shadow-[0_0_20px_rgba(37,99,235,0.28)]"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span
+              aria-hidden="true"
+              className="w-9 h-9 rounded-full bg-[#07061C] border border-white/25 flex items-center justify-center text-lg shrink-0"
+            >
+              {selectedFlash.emoji}
+            </span>
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-white truncate">
+                {nav.hasFix
+                  ? walkHint(
+                      haversineMeters(nav.lat, nav.lng, selectedFlash.lat, selectedFlash.lng),
+                      bearingDeg(nav.lat, nav.lng, selectedFlash.lat, selectedFlash.lng),
+                      heading,
+                      nav.hasHeading
+                    )
+                  : 'Activa tu GPS para guiarte'}
+              </div>
+              <div className="text-[11px] font-mono tabular-nums text-[#93C5FD]">
+                {nav.hasFix
+                  ? `${formatDist(
+                      haversineMeters(nav.lat, nav.lng, selectedFlash.lat, selectedFlash.lng)
+                    )} · Rumbo ${Math.round(
+                      bearingDeg(nav.lat, nav.lng, selectedFlash.lat, selectedFlash.lng)
+                    )}° · ${formatRemaining(selectedFlash.expiresAt, nowMs)}`
+                  : `Expira en ${formatRemaining(selectedFlash.expiresAt, nowMs)}`}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSelectedFlashId(null)}
+            aria-label="Cerrar guía de punto"
+            className="w-8 h-8 rounded-lg text-[#93C5FD] hover:text-white flex items-center justify-center shrink-0 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {nearbySpotAlert && (
         <button
@@ -808,7 +897,7 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
               : 'bg-[#07061C] border-[#2E276E] text-[#DDD6F3] hover:border-[#19F59E]'
           }`}
         >
-          <span aria-hidden="true">⛺</span>
+          <MapPin className="w-3.5 h-3.5 shrink-0" />
           <span>
             {tentPin
               ? `Mi tienda · ${plottedTent && nav.hasFix ? formatDist(plottedTent.distM) : 'Privada'}`
@@ -821,24 +910,16 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
         <p className="text-xs text-[#FFD199]">{tentNotice}</p>
       )}
 
-      {/* Scrollable quick thumbnail strip of active ghost spots with instant 1-tap emoji reactions */}
+      {/* Scrollable quick thumbnail strip of active ghost spots with instant 1-tap heart Like */}
       {orderedLiveSpots.length > 0 && (
         <div className="flex gap-2.5 overflow-x-auto pb-1">
           {orderedLiveSpots.map((spot) => {
             const cat = getSocialSpotCategory(spot.category);
             const distM = haversineMeters(nav.lat, nav.lng, spot.lat, spot.lng);
-            const rxMap = spotReactions[spot.id];
+            const likeSenders = spotReactions[spot.id]?.like ?? [];
+            const likeCount = likeSenders.length;
+            const userLiked = likeSenders.includes(selfDeviceId);
             const crownedInfo = crownedMap.get(spot.id);
-            const rxBadges = SPOT_REACTIONS.map((r) => {
-              const senders = rxMap?.[r.id] ?? [];
-              return {
-                ...r,
-                count: senders.length,
-                reacted: senders.includes(selfDeviceId),
-              };
-            });
-            const totalRx = rxBadges.reduce((s, r) => s + r.count, 0);
-            const topBadge = [...rxBadges].sort((a, b) => b.count - a.count)[0];
             return (
               <div
                 key={spot.id}
@@ -871,10 +952,9 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
                         👑 Coronado
                       </span>
                     ) : (
-                      totalRx > 0 &&
-                      topBadge && (
-                        <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-full bg-[#050414]/88 border border-[#FFB800]/65 text-[9px] font-mono font-bold text-[#FFB800]">
-                          {topBadge.emoji} {totalRx}
+                      likeCount > 0 && (
+                        <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-full bg-[#050414]/88 border border-[#FF1E7A]/70 text-[9px] font-mono font-bold text-[#FF85B7]">
+                          ❤️ {likeCount}
                         </span>
                       )
                     )}
@@ -892,34 +972,23 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
                   </div>
                 </button>
 
-                <div className="px-1.5 pb-1.5 flex items-center gap-1 overflow-x-auto">
-                  {rxBadges.map((rx) => {
-                    const isLike = rx.id === 'like';
-                    return (
-                      <button
-                        key={rx.id}
-                        type="button"
-                        disabled={isRadioOffline}
-                        title={rx.label}
-                        aria-label={`Reaccionar ${rx.label}`}
-                        onClick={() =>
-                          void onToggleSpotReaction(spot.id, rx.id, spot.expiresAt)
-                        }
-                        className={`px-1.5 py-0.5 rounded-md border text-[10px] font-mono font-bold inline-flex items-center gap-0.5 shrink-0 cursor-pointer transition-colors disabled:opacity-45 ${
-                          rx.reacted
-                            ? isLike
-                              ? 'bg-[#FF1E7A] border-[#FF1E7A] text-white'
-                              : 'bg-[#FFB800] border-[#FFB800] text-[#050414]'
-                            : isLike
-                              ? 'bg-[#1D0B21] border-[#FF1E7A]/55 text-[#FF8BB9] hover:border-[#FF1E7A]'
-                              : 'bg-[#121038] border-[#2B2568] text-[#E8E5FF] hover:border-[#FFB800]/70'
-                        }`}
-                      >
-                        <span aria-hidden="true">{rx.emoji}</span>
-                        {rx.count > 0 && <span>{rx.count}</span>}
-                      </button>
-                    );
-                  })}
+                <div className="px-1.5 pb-1.5">
+                  <button
+                    type="button"
+                    disabled={isRadioOffline}
+                    aria-label={userLiked ? `Quitar like (${likeCount})` : `Dar like (${likeCount})`}
+                    onClick={() =>
+                      void onToggleSpotReaction(spot.id, 'like', spot.expiresAt)
+                    }
+                    className={`w-full py-1 px-2 rounded-md border text-[10px] font-mono font-bold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors disabled:opacity-45 ${
+                      userLiked
+                        ? 'bg-[#FF1E7A] border-[#FF1E7A] text-white'
+                        : 'bg-[#1D0B21] border-[#FF1E7A]/55 text-[#FF8BB9] hover:border-[#FF1E7A]'
+                    }`}
+                  >
+                    <span aria-hidden="true">❤️</span>
+                    <span>{likeCount > 0 ? likeCount : 'Like'}</span>
+                  </button>
                 </div>
               </div>
             );
@@ -1168,68 +1237,35 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
                     <p className="text-sm text-[#F7F4FF] leading-snug">{selectedSpot.note}</p>
                   )}
 
-                  {/* Primary Like + quick ephemeral reactions (sync across mesh for spot's remaining TTL) */}
-                  <div className="space-y-2">
-                    {(() => {
-                      const likeSenders = spotReactions[selectedSpot.id]?.like ?? [];
-                      const userLiked = likeSenders.includes(selfDeviceId);
-                      return (
-                        <button
-                          type="button"
-                          disabled={isRadioOffline}
-                          onClick={() =>
-                            void onToggleSpotReaction(
-                              selectedSpot.id,
-                              'like',
-                              selectedSpot.expiresAt
-                            )
-                          }
-                          className={`w-full min-h-[42px] px-3 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-45 ${
-                            userLiked
-                              ? 'bg-[#FF1E7A] border-[#FF1E7A] text-white shadow-[0_6px_18px_rgba(255,30,122,0.35)]'
-                              : 'bg-[#1D0B21] border-[#FF1E7A]/55 text-[#FFD1E3] hover:border-[#FF1E7A]'
-                          }`}
-                        >
-                          <span aria-hidden="true">❤️</span>
-                          <span>
-                            {userLiked ? 'Te gusta este spot' : 'Dar Like'} ·{' '}
-                            {likeSenders.length}
-                          </span>
-                        </button>
-                      );
-                    })()}
-
-                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
-                      {SPOT_REACTIONS.filter((r) => r.id !== 'like').map((rx) => {
-                        const senders = spotReactions[selectedSpot.id]?.[rx.id] ?? [];
-                        const reacted = senders.includes(selfDeviceId);
-                        return (
-                          <button
-                            key={rx.id}
-                            type="button"
-                            disabled={isRadioOffline}
-                            onClick={() =>
-                              void onToggleSpotReaction(
-                                selectedSpot.id,
-                                rx.id,
-                                selectedSpot.expiresAt
-                              )
-                            }
-                            className={`min-h-[38px] px-1.5 py-1 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer disabled:opacity-45 ${
-                              reacted
-                                ? 'bg-[#FFB800] border-[#FFB800] text-[#050414]'
-                                : 'bg-[#07061C] border-[#2B2568] text-[#F8F7FF] hover:border-[#FFB800]/75'
-                            }`}
-                          >
-                            <span aria-hidden="true">{rx.emoji}</span>
-                            <span className="truncate">
-                              {senders.length > 0 ? senders.length : rx.label}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
+                  {/* Single ❤️ Like reaction (sync across mesh for spot's remaining TTL) */}
+                  {(() => {
+                    const likeSenders = spotReactions[selectedSpot.id]?.like ?? [];
+                    const userLiked = likeSenders.includes(selfDeviceId);
+                    return (
+                      <button
+                        type="button"
+                        disabled={isRadioOffline}
+                        onClick={() =>
+                          void onToggleSpotReaction(
+                            selectedSpot.id,
+                            'like',
+                            selectedSpot.expiresAt
+                          )
+                        }
+                        className={`w-full min-h-[42px] px-3 rounded-xl border text-xs font-extrabold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-45 ${
+                          userLiked
+                            ? 'bg-[#FF1E7A] border-[#FF1E7A] text-white shadow-[0_6px_18px_rgba(255,30,122,0.35)]'
+                            : 'bg-[#1D0B21] border-[#FF1E7A]/55 text-[#FFD1E3] hover:border-[#FF1E7A]'
+                        }`}
+                      >
+                        <span aria-hidden="true">❤️</span>
+                        <span>
+                          {userLiked ? 'Te gusta este spot' : 'Dar Like'} ·{' '}
+                          {likeSenders.length}
+                        </span>
+                      </button>
+                    );
+                  })()}
 
                   {nav.hasFix && (
                     <div className="rounded-xl bg-[#0B061A] border border-[#2D1F57] p-3 flex items-center justify-between gap-3">
@@ -1258,9 +1294,9 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
                     </div>
                   )}
 
-                  <div className="flex items-center gap-2">
-                    {!isSelf && !isRadioOffline && (
-                      isLinked ? (
+                  {!isSelf && !isRadioOffline && (
+                    <div className="flex items-center gap-2">
+                      {isLinked ? (
                         <button
                           type="button"
                           onClick={() => {
@@ -1286,20 +1322,9 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
                           <UserPlus className="w-4 h-4" />
                           <span>Encuentro en radar</span>
                         </button>
-                      )
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onRemoveLocalSpot(selectedSpot.id);
-                        setSelectedSpotId(null);
-                      }}
-                      className="min-h-[42px] px-3 rounded-xl border border-[#342362] bg-[#0B061A] text-xs font-semibold text-[#BDB2DC] hover:text-[#FF6B81] flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Quitar</span>
-                    </button>
-                  </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             );

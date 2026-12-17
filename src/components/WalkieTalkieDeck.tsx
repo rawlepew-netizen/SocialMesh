@@ -460,18 +460,18 @@ export const WalkieTalkieDeck: React.FC<WalkieTalkieDeckProps> = ({
 
       {/* Primary Zello Thumb Zone */}
       <div className="flex items-center justify-center gap-4 sm:gap-7 py-1">
-        {/* Left Satellite: Amber Buzz */}
+        {/* Left Satellite: Alert Flash */}
         <button
           type="button"
           disabled={txDisabled}
           onClick={onOpenAmberComposer}
-          className="min-h-[58px] min-w-[78px] px-3 py-2.5 rounded-2xl border border-[#FF8A00]/50 bg-[#26140B] hover:bg-[#351B0E] active:scale-[0.97] transition-all flex flex-col items-center justify-center gap-1 cursor-pointer disabled:opacity-40"
+          className="min-h-[58px] min-w-[78px] px-3 py-2.5 rounded-2xl border border-[#60A5FA]/70 bg-[#1D4ED8] hover:bg-[#2563EB] active:scale-[0.97] shadow-[0_6px_18px_rgba(37,99,235,0.38)] transition-all flex flex-col items-center justify-center gap-1 cursor-pointer disabled:opacity-40"
         >
-          <Zap className="w-5 h-5 text-[#FF9F2E]" />
-          <span className="text-[11px] font-bold text-[#FFD096] whitespace-nowrap">Zumbido</span>
+          <Zap className="w-5 h-5 text-white" />
+          <span className="text-[11px] font-bold text-white whitespace-nowrap">Alert Flash</span>
         </button>
 
-        {/* Center Focal Anchor: Big Neon PTT Button */}
+        {/* Center Focal Anchor: Orange PTT Button */}
         <div className="relative flex items-center justify-center">
           {isRecording && (
             <span
@@ -493,16 +493,14 @@ export const WalkieTalkieDeck: React.FC<WalkieTalkieDeckProps> = ({
                 ? 'border-[#2E2157] bg-[#191033] text-[#7D6FA8] cursor-not-allowed'
                 : isRecording
                   ? 'border-[#FF8DC0] bg-[#FF1F6D] text-white scale-[0.96] shadow-[0_0_38px_rgba(255,31,109,0.68)]'
-                  : band.encrypted
-                    ? 'border-[#E2FF80] bg-[#BFFF00] text-[#080412] hover:bg-[#CCF533] active:scale-[0.96] shadow-[0_0_32px_rgba(191,255,0,0.42)]'
-                    : 'border-[#8CF4FF] bg-[#00E5FF] text-[#080412] hover:bg-[#33ECFF] active:scale-[0.96] shadow-[0_0_32px_rgba(0,229,255,0.45)]'
+                  : 'border-[#FFB26B] bg-[#EA580C] text-white hover:bg-[#F97316] active:scale-[0.96] shadow-[0_0_32px_rgba(249,115,22,0.48)]'
             }`}
           >
-            <Mic className={`w-7 h-7 ${isRecording ? 'text-white' : 'text-[#080412]'}`} />
+            <Mic className={`w-7 h-7 ${txDisabled ? 'text-[#7D6FA8]' : 'text-white'}`} />
             <span className="font-display text-xs sm:text-sm font-extrabold tracking-wide uppercase">
               {isRadioOffline ? 'Pasivo' : isRecording ? 'Al aire' : 'Mantén PTT'}
             </span>
-            <span className="text-[10px] font-mono font-bold tabular-nums opacity-85">
+            <span className="text-[10px] font-mono font-bold tabular-nums opacity-90">
               {isRecording ? `${secFormatted}s` : band.name}
             </span>
           </button>

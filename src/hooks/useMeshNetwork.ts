@@ -40,12 +40,14 @@ import {
   type NativeMeshStatus,
 } from '../lib/nativeMeshBridge';
 import {
+  FLASH_ALERT_PRESETS,
   isSocialSpotCategoryId,
   isSpotReactionId,
   isUserGender,
   loadSavedGender,
   saveGender,
   SPOT_TTL_SECONDS,
+  type FlashAlertWaypoint,
   type SocialSpot,
   type SocialSpotCategoryId,
   type SpotReactionId,
@@ -58,6 +60,14 @@ export interface DecodedMessage {
   mediaBase64?: string;
   mimeType?: string;
   decryptionFailed?: boolean;
+  flash?: {
+    presetId: string;
+    emoji: string;
+    color: string;
+    lat: number;
+    lng: number;
+    accM: number;
+  };
 }
 
 export interface SquadBeaconPeer {
@@ -174,6 +184,8 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
   const [peerGenders, setPeerGenders] = useState<Record<string, UserGender>>({});
   const [spotPackets, setSpotPackets] = useState<MeshPacket[]>([]);
   const [socialSpots, setSocialSpots] = useState<SocialSpot[]>([]);
+  const [flashAlertPackets, setFlashAlertPackets] = useState<MeshPacket[]>([]);
+  const [flashAlerts, setFlashAlerts] = useState<FlashAlertWaypoint[]>([]);
   const [spotReactions, setSpotReactions] = useState<
     Record<string, Partial<Record<SpotReactionId, string[]>>>
   >({});
@@ -443,6 +455,11 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
         const filtered = prev.filter((p) => p.expiresAt > now);
         return filtered.length === prev.length ? prev : filtered;
       });
+      setFlashAlertPackets((prev) => {
+        if (prev.length === 0) return prev;
+        const filtered = prev.filter((p) => p.expiresAt > now);
+        return filtered.length === prev.length ? prev : filtered;
+      });
       setSquadBeacons((prev) => {
         if (prev.length === 0) return prev;
         const filtered = prev.filter((b) => now - b.updatedAt <= 60_000);
@@ -515,6 +532,10 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
 
       const isFromSelf = packet.senderDeviceId === deviceIdRef.current;
 
+      // In Offline mode the device continues acting as a passive P2P relay node for others,
+      // but stops receiving incoming messages or alerts on this screen.
+      if (isOfflineRef.current) return;
+
       // Keep ephemeral voice clips (1-use) and live RAM chat messages (capped at 140)
       if (packet.kind === 'voice' || packet.kind === 'chat') {
         setRawPackets((prev) => {
@@ -528,14 +549,17 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
           const combined = [...prev, packet].sort((a, b) => a.createdAt - b.createdAt);
           return combined.length > 28 ? combined.slice(combined.length - 28) : combined;
         });
+      } else if (packet.kind === 'amber') {
+        setFlashAlertPackets((prev) => {
+          if (prev.some((p) => p.id === packet.id)) return prev;
+          const combined = [...prev, packet].sort((a, b) => a.createdAt - b.createdAt);
+          return combined.length > 20 ? combined.slice(combined.length - 20) : combined;
+        });
       }
 
       if (isFromSelf && packet.kind === 'voice') {
         setTimeout(() => wipePacketById(packet.id), 4500);
       }
-
-      // If user is in Offline Mode (passive node only), do not play audio or trigger UI alerts
-      if (isOfflineRef.current) return;
 
       // Only decode & alert if tuned to this exact same group/band
       if (packet.bandId !== bandIdRef.current) return;
@@ -576,11 +600,46 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
         parsed = {text: decryptedText};
       }
 
+      const rawFlash =
+        parsed.flash && typeof parsed.flash === 'object'
+          ? (parsed.flash as {
+              presetId?: unknown;
+              emoji?: unknown;
+              color?: unknown;
+              lat?: unknown;
+              lng?: unknown;
+              accM?: unknown;
+            })
+          : null;
+      const decodedFlash =
+        rawFlash &&
+        typeof rawFlash.lat === 'number' &&
+        Number.isFinite(rawFlash.lat) &&
+        typeof rawFlash.lng === 'number' &&
+        Number.isFinite(rawFlash.lng)
+          ? {
+              presetId:
+                typeof rawFlash.presetId === 'string' ? rawFlash.presetId : 'fiesta',
+              emoji:
+                typeof rawFlash.emoji === 'string' && rawFlash.emoji.trim()
+                  ? rawFlash.emoji.trim()
+                  : '⚡',
+              color:
+                typeof rawFlash.color === 'string' && rawFlash.color.startsWith('#')
+                  ? rawFlash.color
+                  : '#3B82F6',
+              lat: rawFlash.lat,
+              lng: rawFlash.lng,
+              accM: typeof rawFlash.accM === 'number' ? rawFlash.accM : 25,
+            }
+          : undefined;
+
       const decoded: DecodedMessage = {
         packet,
         text: typeof parsed.text === 'string' ? parsed.text : undefined,
         mediaBase64: typeof parsed.base64 === 'string' ? parsed.base64 : undefined,
         mimeType: (typeof parsed.mimeType === 'string' ? parsed.mimeType : undefined) || packet.mimeType,
+        flash: decodedFlash,
       };
 
       const band = getBandSpec(packet.bandId, privateBandsRef.current);
@@ -958,6 +1017,74 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
     };
   }, [spotPackets, bandId, privateBands]);
 
+  // Re-decode active 30-second anonymous Flash Alert waypoints for the currently tuned band
+  useEffect(() => {
+    let cancelled = false;
+    async function decodeBandFlashAlerts() {
+      const now = Date.now();
+      const bandFlashes = flashAlertPackets.filter(
+        (p) => p.bandId === bandId && p.expiresAt > now
+      );
+      const decodedList: FlashAlertWaypoint[] = [];
+      for (const pkt of bandFlashes) {
+        const plain = await decryptPacketForBand(bandId, pkt, privateBands);
+        if (!plain) continue;
+        try {
+          const parsed = JSON.parse(plain) as {
+            flash?: {
+              presetId?: unknown;
+              emoji?: unknown;
+              color?: unknown;
+              lat?: unknown;
+              lng?: unknown;
+              accM?: unknown;
+            };
+          };
+          const f = parsed.flash;
+          if (
+            f &&
+            typeof f.lat === 'number' &&
+            Number.isFinite(f.lat) &&
+            typeof f.lng === 'number' &&
+            Number.isFinite(f.lng)
+          ) {
+            const preset =
+              typeof f.presetId === 'string'
+                ? FLASH_ALERT_PRESETS.find((x) => x.id === f.presetId)
+                : undefined;
+            decodedList.push({
+              id: pkt.id,
+              bandId: pkt.bandId,
+              presetId: preset?.id ?? (typeof f.presetId === 'string' ? f.presetId : 'fiesta'),
+              emoji:
+                preset?.emoji ??
+                (typeof f.emoji === 'string' && f.emoji.trim() ? f.emoji.trim() : '⚡'),
+              color:
+                preset?.color ??
+                (typeof f.color === 'string' && f.color.startsWith('#')
+                  ? f.color
+                  : '#3B82F6'),
+              lat: f.lat,
+              lng: f.lng,
+              accM: typeof f.accM === 'number' ? f.accM : 25,
+              createdAt: pkt.createdAt,
+              expiresAt: pkt.expiresAt,
+            });
+          }
+        } catch {
+          // Ignore malformed flash alert packet
+        }
+      }
+      if (!cancelled) {
+        setFlashAlerts(decodedList.sort((a, b) => b.createdAt - a.createdAt));
+      }
+    }
+    void decodeBandFlashAlerts();
+    return () => {
+      cancelled = true;
+    };
+  }, [flashAlertPackets, bandId, privateBands]);
+
   // Automatic Mesh Relay + Native Nearby P2P + BroadcastChannel local bus
   useEffect(() => {
     void ensureNativeMeshForegroundService();
@@ -1128,6 +1255,7 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
           }
           if (Array.isArray(msg.packets)) {
             const incomingSpots: MeshPacket[] = [];
+            const incomingFlashes: MeshPacket[] = [];
             const incomingReacts: MeshPacket[] = [];
             const nowTs = Date.now();
             for (const pkt of msg.packets as MeshPacket[]) {
@@ -1139,6 +1267,8 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
               consumedPushIdsRef.current.add(pkt.id);
               if (pkt.kind === 'spot' && pkt.expiresAt > nowTs) {
                 incomingSpots.push(pkt);
+              } else if (pkt.kind === 'amber' && pkt.expiresAt > nowTs) {
+                incomingFlashes.push(pkt);
               }
             }
             if (incomingSpots.length > 0) {
@@ -1151,6 +1281,16 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
                 return list.length > 28 ? list.slice(list.length - 28) : list;
               });
             }
+            if (incomingFlashes.length > 0) {
+              setFlashAlertPackets((prev) => {
+                const map = new Map(prev.map((p) => [p.id, p]));
+                for (const fl of incomingFlashes) {
+                  map.set(fl.id, fl);
+                }
+                const list = Array.from(map.values()).sort((a, b) => a.createdAt - b.createdAt);
+                return list.length > 20 ? list.slice(list.length - 20) : list;
+              });
+            }
             for (const rp of incomingReacts) {
               void handleIncomingPacket(rp);
             }
@@ -1161,6 +1301,7 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
         if (msg.type === 'mesh:band_sync' && Array.isArray(msg.packets)) {
           const incoming = msg.packets as MeshPacket[];
           const incomingSpots: MeshPacket[] = [];
+          const incomingFlashes: MeshPacket[] = [];
           const incomingReacts: MeshPacket[] = [];
           const nowTs = Date.now();
           for (const pkt of incoming) {
@@ -1172,6 +1313,8 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
             consumedPushIdsRef.current.add(pkt.id);
             if (pkt.kind === 'spot' && pkt.expiresAt > nowTs) {
               incomingSpots.push(pkt);
+            } else if (pkt.kind === 'amber' && pkt.expiresAt > nowTs) {
+              incomingFlashes.push(pkt);
             }
           }
           if (incomingSpots.length > 0) {
@@ -1182,6 +1325,16 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
               }
               const list = Array.from(map.values()).sort((a, b) => a.createdAt - b.createdAt);
               return list.length > 28 ? list.slice(list.length - 28) : list;
+            });
+          }
+          if (incomingFlashes.length > 0) {
+            setFlashAlertPackets((prev) => {
+              const map = new Map(prev.map((p) => [p.id, p]));
+              for (const fl of incomingFlashes) {
+                map.set(fl.id, fl);
+              }
+              const list = Array.from(map.values()).sort((a, b) => a.createdAt - b.createdAt);
+              return list.length > 20 ? list.slice(list.length - 20) : list;
             });
           }
           for (const rp of incomingReacts) {
@@ -1617,6 +1770,7 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
     reconnectMesh: reconnectNativeMesh,
     decodedMessages,
     socialSpots,
+    flashAlerts,
     spotReactions,
     publishSocialSpot,
     toggleSpotReaction,

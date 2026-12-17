@@ -213,6 +213,56 @@ export const FESTIVAL_QUICK_CODES: FestivalQuickCode[] = [
   },
 ];
 
+export interface MorseCamPreset {
+  code: string;
+  emoji: string;
+  label: string;
+  group: 'clave' | 'suministros' | 'festival';
+}
+
+/**
+ * Ultra-short 2-to-3 character ITU Morse presets for fast, reliable optical looping.
+ * Both TX and RX translate these short codes directly to/from full phrases.
+ */
+export const MORSE_CAM_PRESETS: MorseCamPreset[] = [
+  // Frases clave
+  {code: 'NC', emoji: '🙋', label: 'Necesito', group: 'clave'},
+  {code: 'TG', emoji: '🎒', label: 'Tengo', group: 'clave'},
+  {code: 'AQ', emoji: '📍', label: 'Aquí estoy', group: 'clave'},
+  {code: 'VN', emoji: '🏃', label: 'Ven acá', group: 'clave'},
+  {code: 'VY', emoji: '👌', label: 'Ya voy', group: 'clave'},
+  {code: 'OK', emoji: '✅', label: 'Todo bien', group: 'clave'},
+  {code: 'SOS', emoji: '🆘', label: 'Ayuda SOS', group: 'clave'},
+  // Suministros
+  {code: 'DL', emoji: '🍬', label: 'Dulces', group: 'suministros'},
+  {code: 'AG', emoji: '💧', label: 'Agua', group: 'suministros'},
+  {code: 'CM', emoji: '🍔', label: 'Comida', group: 'suministros'},
+  {code: 'CH', emoji: '🍻', label: 'Chelas', group: 'suministros'},
+  {code: 'PL', emoji: '🔋', label: 'Pila', group: 'suministros'},
+  // Festival
+  {code: 'FS', emoji: '🎉', label: 'Fiesta', group: 'festival'},
+  {code: 'CP', emoji: '⛺', label: 'En el camp', group: 'festival'},
+  {code: 'SG', emoji: '🎶', label: 'Escenario', group: 'festival'},
+  {code: 'CT', emoji: '💋', label: 'Cita / Plan', group: 'festival'},
+];
+
+const MORSE_CAM_PRESET_MAP = new Map<string, MorseCamPreset>(
+  MORSE_CAM_PRESETS.map((p) => [p.code.toUpperCase(), p])
+);
+
+export function resolveMorseCamPreset(rawDecoded: string): MorseCamPreset | null {
+  const cleaned = rawDecoded.trim().toUpperCase();
+  if (!cleaned) return null;
+  const direct = MORSE_CAM_PRESET_MAP.get(cleaned);
+  if (direct) return direct;
+  const parts = cleaned.split(/\s+/).filter(Boolean);
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const match = MORSE_CAM_PRESET_MAP.get(parts[i]);
+    if (match) return match;
+  }
+  return null;
+}
+
 export const MORSE_REFERENCE_ITEMS: Array<{char: string; code: string}> = Object.entries(
   CHAR_TO_MORSE
 )

@@ -1,11 +1,12 @@
 import React, {useEffect} from 'react';
-import {Zap} from 'lucide-react';
+import {MapPin, X, Zap} from 'lucide-react';
 import type {DecodedMessage} from '../hooks/useMeshNetwork';
 
 interface EphemeralPushOverlayProps {
   push: DecodedMessage | null;
   selfCallsign: string;
   onDismiss: (packetId: string) => void;
+  onGoToFlashMap?: (flashId: string) => void;
 }
 
 const PUSH_AUTO_CLOSE_MS = 10_000;
@@ -14,6 +15,7 @@ export const EphemeralPushOverlay: React.FC<EphemeralPushOverlayProps> = ({
   push,
   selfCallsign,
   onDismiss,
+  onGoToFlashMap,
 }) => {
   useEffect(() => {
     if (!push) return;
@@ -38,30 +40,60 @@ export const EphemeralPushOverlay: React.FC<EphemeralPushOverlayProps> = ({
   const {packet} = push;
 
   if (packet.kind === 'amber') {
+    const hasWaypoint = Boolean(push.flash);
     return (
       <div
         role="alertdialog"
         aria-modal="true"
-        aria-label="Zumbido rápido"
+        aria-label="Alert Flash"
         onClick={() => onDismiss(packet.id)}
         onContextMenu={(e) => e.preventDefault()}
         className="shield-protected fixed inset-0 z-50 flex items-center justify-center bg-[#06030E]/88 p-4 backdrop-blur-sm select-none cursor-pointer"
       >
-        <div className="w-full max-w-lg rounded-3xl border-2 border-[#FF2E97] bg-gradient-to-br from-[#3D0D3B] via-[#210935] to-[#3B170A] p-6 sm:p-8 shadow-[0_0_56px_rgba(255,46,151,0.45)] text-white space-y-6">
-          <div className="min-w-0">
-            <div className="text-sm font-bold text-[#FFAED6] truncate">
-              {packet.senderCallsign}
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="w-full max-w-lg rounded-3xl border-2 border-[#3B82F6] bg-gradient-to-br from-[#0F2461] via-[#1B0B3B] to-[#081938] p-6 sm:p-8 shadow-[0_0_56px_rgba(37,99,235,0.48)] text-white space-y-5 cursor-default"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-mono font-bold uppercase tracking-wider text-[#93C5FD]">
+              <Zap className="w-4 h-4 text-[#60A5FA]" />
+              <span>Alert Flash · 30s</span>
             </div>
+            <button
+              type="button"
+              onClick={() => onDismiss(packet.id)}
+              aria-label="Cerrar Alert Flash"
+              className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
 
           <p className="text-2xl sm:text-3xl font-extrabold leading-tight tracking-tight break-words text-white">
             {push.text}
           </p>
 
-          <div className="pt-2 flex items-center justify-center">
-            <div className="w-16 h-16 rounded-2xl bg-[#FF2E97]/20 border border-[#FF9F2E]/75 flex items-center justify-center shadow-[0_0_24px_rgba(255,159,46,0.35)]">
-              <Zap className="w-9 h-9 text-[#FFBE4F] stroke-[2.4]" />
-            </div>
+          <div className="pt-1 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+            {hasWaypoint && onGoToFlashMap && (
+              <button
+                type="button"
+                onClick={() => {
+                  onDismiss(packet.id);
+                  onGoToFlashMap(packet.id);
+                }}
+                className="flex-1 min-h-[46px] px-4 rounded-xl bg-[#1D4ED8] hover:bg-[#2563EB] border border-[#60A5FA]/70 text-white font-display text-sm font-extrabold shadow-[0_6px_20px_rgba(37,99,235,0.45)] flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <MapPin className="w-4 h-4 shrink-0" />
+                <span>Ir al punto en mapa</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onDismiss(packet.id)}
+              className="min-h-[46px] px-4 rounded-xl border border-white/20 bg-white/10 hover:bg-white/15 text-white text-xs font-bold cursor-pointer"
+            >
+              Cerrar
+            </button>
           </div>
         </div>
       </div>
