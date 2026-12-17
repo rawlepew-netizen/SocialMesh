@@ -79,6 +79,7 @@ public class MainActivity extends BridgeActivity {
         } else {
             MeshForegroundService.emitCurrentStatusSnapshot(this);
         }
+        MeshBridgePlugin.refreshNavIfTracking();
     }
 
     @Override
@@ -149,6 +150,7 @@ public class MainActivity extends BridgeActivity {
             }
             requestBatteryOptimizationExemptionIfNeeded();
             requestFullScreenAmberIntentIfNeeded();
+            MeshBridgePlugin.refreshNavIfTracking();
         }
     }
 

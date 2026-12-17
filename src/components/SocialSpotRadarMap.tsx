@@ -2,12 +2,13 @@ import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
   Camera,
   Clock,
-  Crosshair,
+  Compass,
   MapPin,
   Navigation2,
   Plus,
   Radar,
-  RefreshCw,
+  RotateCcw,
+  Satellite,
   Trash2,
   UserPlus,
   Vibrate,
@@ -18,10 +19,14 @@ import type {TacticalNavState} from '../hooks/useTacticalNav';
 import {compressAndStripExif} from '../lib/imageEncrypt';
 import {haversineMeters} from '../lib/tacticalMap';
 import {
+  formatSpotHashtag,
   getSocialSpotCategory,
   loadPrivateTentPin,
+  sanitizeSpotNote,
+  sanitizeSpotNoteInput,
   savePrivateTentPin,
   SOCIAL_SPOT_CATEGORIES,
+  SPOT_NOTE_MAX_LEN,
   type FlashAlertWaypoint,
   type PrivateTentPin,
   type SocialSpot,
@@ -63,7 +68,36 @@ interface SocialSpotRadarMapProps {
 
 const ZOOM_OPTIONS_M = [50, 100, 200] as const;
 
-const GRID_LINES = [40, 80, 120, 160, 200, 240, 280, 320, 360];
+interface DiagonalStripe {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  color: string;
+  width: number;
+  opacity: number;
+}
+
+// Vibrant diagonal capsule lines inspired by crisp white pop-art street maps
+// Extended far past [0..400] so full 360° compass rotation stays seamless edge-to-edge
+const COLOR_LINE_STRIPES: DiagonalStripe[] = [
+  {x1: -180, y1: 110, x2: 120, y2: -190, color: '#FF1E7A', width: 11, opacity: 0.25},
+  {x1: -150, y1: 195, x2: 205, y2: -160, color: '#00E5FF', width: 10, opacity: 0.28},
+  {x1: -140, y1: 270, x2: 280, y2: -150, color: '#FFB800', width: 8, opacity: 0.24},
+  {x1: -110, y1: 360, x2: 370, y2: -120, color: '#19F59E', width: 13, opacity: 0.25},
+  {x1: -60, y1: 430, x2: 430, y2: -60, color: '#5B4BFF', width: 9, opacity: 0.22},
+  {x1: 15, y1: 480, x2: 480, y2: 15, color: '#FF1E7A', width: 12, opacity: 0.24},
+  {x1: 95, y1: 510, x2: 520, y2: 85, color: '#00E5FF', width: 11, opacity: 0.27},
+  {x1: 180, y1: 540, x2: 550, y2: 170, color: '#1D4ED8', width: 9, opacity: 0.22},
+  {x1: 265, y1: 555, x2: 565, y2: 255, color: '#19F59E', width: 12, opacity: 0.24},
+  {x1: 345, y1: 560, x2: 575, y2: 330, color: '#FFB800', width: 8, opacity: 0.25},
+  // Secondary broken accent segments for organic street-capsule rhythm
+  {x1: 30, y1: 150, x2: 135, y2: 45, color: '#FF1E7A', width: 12, opacity: 0.32},
+  {x1: 225, y1: 165, x2: 330, y2: 60, color: '#00E5FF', width: 11, opacity: 0.34},
+  {x1: 85, y1: 340, x2: 195, y2: 230, color: '#5B4BFF', width: 10, opacity: 0.28},
+  {x1: 255, y1: 365, x2: 365, y2: 255, color: '#FF1E7A', width: 12, opacity: 0.30},
+  {x1: 140, y1: 225, x2: 235, y2: 130, color: '#19F59E', width: 9, opacity: 0.32},
+];
 
 function bearingDeg(lat1: number, lng1: number, lat2: number, lng2: number): number {
   const toRad = Math.PI / 180;
@@ -143,12 +177,35 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
+  // Compass follow + optional touch-spin manual offset
+  const [compassFollow, setCompassFollow] = useState(true);
+  const [manualOffsetDeg, setManualOffsetDeg] = useState(0);
+  const [unwrappedCompassDeg, setUnwrappedCompassDeg] = useState(0);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mapFrameRef = useRef<HTMLDivElement | null>(null);
+  const dragStateRef = useRef<{active: boolean; lastAngle: number}>({active: false, lastAngle: 0});
+  const lastRawHeadingRef = useRef<number | null>(null);
 
   useEffect(() => {
     const t = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
+
+  // Unwrap compass degrees continuously across 0/360° so SVG background rotates shortest-path
+  useEffect(() => {
+    if (!nav.hasHeading) return;
+    const target = ((nav.headingDeg % 360) + 360) % 360;
+    if (lastRawHeadingRef.current === null) {
+      lastRawHeadingRef.current = target;
+      setUnwrappedCompassDeg(target);
+      return;
+    }
+    const delta = ((target - lastRawHeadingRef.current + 540) % 360) - 180;
+    if (Math.abs(delta) < 0.25) return;
+    lastRawHeadingRef.current = target;
+    setUnwrappedCompassDeg((prev) => prev + delta);
+  }, [nav.hasHeading, nav.headingDeg]);
 
   useEffect(() => {
     if (focusedFlashId) {
@@ -188,7 +245,35 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
     [liveFlashAlerts, selectedFlashId]
   );
 
-  const heading = nav.hasHeading ? nav.headingDeg : 0;
+  const effectiveHeading = (compassFollow && nav.hasHeading ? unwrappedCompassDeg : 0) + manualOffsetDeg;
+  const headingMod360 = ((effectiveHeading % 360) + 360) % 360;
+  const hasEffectiveOrientation = (compassFollow && nav.hasHeading) || manualOffsetDeg !== 0;
+
+  // Dynamic spot sizing proportional to selected meter range (50m = big, 100m = medium, 200m = compact)
+  const scaleSizes = useMemo(() => {
+    if (rangeM === 50) {
+      return {
+        spotPx: 64,
+        flashPx: 48,
+        tentPx: 40,
+        auraScale: 1.18,
+      };
+    }
+    if (rangeM === 200) {
+      return {
+        spotPx: 34,
+        flashPx: 32,
+        tentPx: 28,
+        auraScale: 0.82,
+      };
+    }
+    return {
+      spotPx: 48,
+      flashPx: 40,
+      tentPx: 34,
+      auraScale: 1.0,
+    };
+  }, [rangeM]);
 
   // Group nearby spots (<= 38m) into "Zona en llamas" flame clusters when 2+ spots overlap an area
   // and crown the spot with the most ❤️ Likes (min 1 like) inside each flame zone
@@ -218,7 +303,7 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
         const clamped = distM > rangeM;
         const norm = clamped ? 0.92 : distM <= 2 ? 0.04 : Math.max(0.14, distM / rangeM);
         const radiusPct = norm * 37;
-        const relRad = ((bearing - heading - 90) * Math.PI) / 180;
+        const relRad = ((bearing - headingMod360 - 90) * Math.PI) / 180;
         const xPct = Math.max(16, Math.min(84, 50 + Math.cos(relRad) * radiusPct));
         const yPct = Math.max(16, Math.min(84, 50 + Math.sin(relRad) * radiusPct));
 
@@ -251,13 +336,13 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
           crownedCallsign: crowned ? crowned.spot.senderCallsign : null,
           xPct,
           yPct,
-          auraSizePx: Math.min(148, 88 + (c.spots.length - 2) * 20),
+          auraSizePx: Math.round(Math.min(148, 88 + (c.spots.length - 2) * 20) * scaleSizes.auraScale),
           flames: c.spots.length >= 5 ? '🔥🔥🔥' : c.spots.length >= 3 ? '🔥🔥' : '🔥',
         };
       });
 
     return {hotZones: zones, crownedMap: nextCrowned};
-  }, [heading, nav.lat, nav.lng, rangeM, spotReactions, visibleSpots]);
+  }, [headingMod360, nav.lat, nav.lng, rangeM, scaleSizes.auraScale, spotReactions, visibleSpots]);
 
   const orderedLiveSpots = useMemo(() => {
     if (crownedMap.size === 0) return liveSpots;
@@ -269,7 +354,7 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
     });
   }, [crownedMap, liveSpots]);
 
-  // Map each spot into Dragon-Radar square grid coordinates centered on your dot
+  // Map each spot into rotated map coordinates centered on your dot
   const plottedSpots = useMemo(() => {
     return visibleSpots.map((spot) => {
       const distM = haversineMeters(nav.lat, nav.lng, spot.lat, spot.lng);
@@ -277,18 +362,17 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
       const clamped = distM > rangeM;
       const norm = clamped ? 0.94 : distM <= 2 ? 0.04 : Math.max(0.14, distM / rangeM);
       const radiusPct = norm * 37;
-      const relRad = ((bearing - heading - 90) * Math.PI) / 180;
+      const relRad = ((bearing - headingMod360 - 90) * Math.PI) / 180;
       const xPct = Math.max(13, Math.min(87, 50 + Math.cos(relRad) * radiusPct));
       const yPct = Math.max(14, Math.min(86, 50 + Math.sin(relRad) * radiusPct));
       const remainingMs = Math.max(0, spot.expiresAt - nowMs);
-      // Softly fade pins during their final 3 minutes to reinforce the ghost-network lifespan
       const ghostOpacity =
-        remainingMs < 180_000 ? Math.max(0.5, 0.5 + (remainingMs / 180_000) * 0.5) : 1;
+        remainingMs < 180_000 ? Math.max(0.55, 0.55 + (remainingMs / 180_000) * 0.45) : 1;
       return {spot, distM, bearing, clamped, xPct, yPct, ghostOpacity};
     });
-  }, [heading, nav.lat, nav.lng, nowMs, rangeM, visibleSpots]);
+  }, [headingMod360, nav.lat, nav.lng, nowMs, rangeM, visibleSpots]);
 
-  // Map 30s anonymous Alert Flash waypoints into the same radar grid (emoji-only pin, no text)
+  // Map 30s anonymous Alert Flash waypoints into the same radar grid
   const plottedFlashAlerts = useMemo(() => {
     return liveFlashAlerts.map((flash) => {
       const distM = haversineMeters(nav.lat, nav.lng, flash.lat, flash.lng);
@@ -296,7 +380,7 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
       const clamped = distM > rangeM;
       const norm = clamped ? 0.94 : distM <= 2 ? 0.04 : Math.max(0.14, distM / rangeM);
       const radiusPct = norm * 37;
-      const relRad = ((bearing - heading - 90) * Math.PI) / 180;
+      const relRad = ((bearing - headingMod360 - 90) * Math.PI) / 180;
       const xPct = Math.max(13, Math.min(87, 50 + Math.cos(relRad) * radiusPct));
       const yPct = Math.max(14, Math.min(86, 50 + Math.sin(relRad) * radiusPct));
       const remainingMs = Math.max(0, flash.expiresAt - nowMs);
@@ -304,7 +388,7 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
         remainingMs < 6_000 ? Math.max(0.45, 0.45 + (remainingMs / 6_000) * 0.55) : 1;
       return {flash, distM, bearing, clamped, xPct, yPct, fadeOpacity};
     });
-  }, [heading, liveFlashAlerts, nav.lat, nav.lng, nowMs, rangeM]);
+  }, [headingMod360, liveFlashAlerts, nav.lat, nav.lng, nowMs, rangeM]);
 
   const plottedTent = useMemo(() => {
     if (!tentPin) return null;
@@ -313,11 +397,45 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
     const clamped = distM > rangeM;
     const norm = clamped ? 0.94 : distM <= 2 ? 0.04 : Math.max(0.14, distM / rangeM);
     const radiusPct = norm * 37;
-    const relRad = ((bearing - heading - 90) * Math.PI) / 180;
+    const relRad = ((bearing - headingMod360 - 90) * Math.PI) / 180;
     const xPct = Math.max(13, Math.min(87, 50 + Math.cos(relRad) * radiusPct));
     const yPct = Math.max(14, Math.min(86, 50 + Math.sin(relRad) * radiusPct));
     return {pin: tentPin, distM, bearing, clamped, xPct, yPct};
-  }, [heading, nav.lat, nav.lng, rangeM, tentPin]);
+  }, [headingMod360, nav.lat, nav.lng, rangeM, tentPin]);
+
+  const handleMapPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button')) return;
+    const rect = mapFrameRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const angle = (Math.atan2(e.clientY - cy, e.clientX - cx) * 180) / Math.PI;
+    dragStateRef.current = {active: true, lastAngle: angle};
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleMapPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragStateRef.current.active) return;
+    const rect = mapFrameRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const angle = (Math.atan2(e.clientY - cy, e.clientX - cx) * 180) / Math.PI;
+    const delta = normalizeSigned(angle - dragStateRef.current.lastAngle);
+    if (Math.abs(delta) > 0.2) {
+      dragStateRef.current.lastAngle = angle;
+      setManualOffsetDeg((prev) => prev - delta);
+    }
+  };
+
+  const handleMapPointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragStateRef.current.active) return;
+    dragStateRef.current.active = false;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+  };
 
   const handleSaveTentHere = () => {
     setTentNotice(null);
@@ -392,7 +510,7 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
     try {
       const ok = await onPublishSpot(
         category,
-        note.trim().slice(0, 36),
+        sanitizeSpotNote(note),
         nav.lat,
         nav.lng,
         nav.accuracyM,
@@ -412,11 +530,13 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
   };
 
   const cardinals = [
-    {label: 'N', deg: 0, color: '#FF2E97'},
-    {label: 'E', deg: 90, color: '#DDD6F3'},
-    {label: 'S', deg: 180, color: '#DDD6F3'},
-    {label: 'O', deg: 270, color: '#DDD6F3'},
+    {label: 'N', deg: 0, color: '#FF1E7A'},
+    {label: 'E', deg: 90, color: '#1E1B4B'},
+    {label: 'S', deg: 180, color: '#1E1B4B'},
+    {label: 'O', deg: 270, color: '#1E1B4B'},
   ];
+
+  const cleanComposerNote = sanitizeSpotNote(note);
 
   return (
     <section className="rounded-2xl bg-[#0E0C2B] border border-[#2B2568] shadow-[0_12px_36px_rgba(4,3,20,0.6)] p-4 flex flex-col gap-3.5">
@@ -433,26 +553,42 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
             {liveFlashAlerts.length > 0 ? ` · ⚡ ${liveFlashAlerts.length} flash` : ''}
             {hotZones.length > 0
               ? ` · 🔥 ${hotZones.length} ${hotZones.length === 1 ? 'zona en llamas' : 'zonas en llamas'}`
-              : ' · desaparecen en 15 min'}
+              : ' · desaparecen en 20 min'}
           </p>
         </div>
 
-        {/* Tight short-range zoom selector */}
-        <div className="inline-flex rounded-xl bg-[#07061C] p-1 border border-[#2B2568] shrink-0">
-          {ZOOM_OPTIONS_M.map((m) => (
-            <button
-              key={m}
-              type="button"
-              onClick={() => setRangeM(m)}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold transition-colors cursor-pointer ${
-                rangeM === m
-                  ? 'bg-[#00E5FF] text-[#050414]'
-                  : 'text-[#C8C2F0] hover:text-white'
-              }`}
-            >
-              {m}m
-            </button>
-          ))}
+        {/* Satellite GPS icon + tight meter zoom selector */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={nav.retryGps}
+            title={nav.hasFix ? 'GPS activo' : 'Buscando satélite GPS (toca para reintentar)'}
+            aria-label={nav.hasFix ? 'Satélite GPS funcionando' : 'Buscando satélite GPS'}
+            className={`w-8 h-8 rounded-xl border flex items-center justify-center transition-colors cursor-pointer ${
+              nav.hasFix
+                ? 'bg-[#07271F] border-[#22C55E]/70 text-[#22C55E] shadow-[0_0_12px_rgba(34,197,94,0.35)]'
+                : 'bg-[#292107] border-[#FACC15]/60 text-[#FDE047]'
+            }`}
+          >
+            <Satellite className={`w-4 h-4 ${nav.hasFix ? '' : 'animate-pulse'}`} />
+          </button>
+
+          <div className="inline-flex rounded-xl bg-[#07061C] p-1 border border-[#2B2568]">
+            {ZOOM_OPTIONS_M.map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setRangeM(m)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold transition-colors cursor-pointer ${
+                  rangeM === m
+                    ? 'bg-[#00E5FF] text-[#050414]'
+                    : 'text-[#C8C2F0] hover:text-white'
+                }`}
+              >
+                {m}m
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -492,18 +628,39 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
         </div>
       )}
 
-      {/* Static Dragon-Radar square grid (no rotating sweep line) with single center dot */}
+      {/* White Canvas Rotating Map with Colorful Capsule Stripes */}
       <div className="flex flex-col items-center gap-2">
-        <div className="w-full max-w-[400px] aspect-square rounded-[2.2rem] p-[2.5px] bg-gradient-to-br from-[#19F59E] via-[#00E5FF] to-[#FF1E7A] shadow-[0_14px_40px_rgba(0,229,255,0.2),0_10px_28px_rgba(255,30,122,0.2)]">
-          <div className="relative w-full h-full rounded-[calc(2.2rem-2.5px)] bg-[#050516] overflow-hidden select-none">
+        <div className="w-full max-w-[400px] aspect-square rounded-[2.2rem] p-[2.5px] bg-gradient-to-br from-[#FF1E7A] via-[#00E5FF] to-[#5B4BFF] shadow-[0_14px_38px_rgba(0,229,255,0.22),0_10px_28px_rgba(255,30,122,0.2)]">
+          <div
+            ref={mapFrameRef}
+            onPointerDown={handleMapPointerDown}
+            onPointerMove={handleMapPointerMove}
+            onPointerUp={handleMapPointerEnd}
+            onPointerCancel={handleMapPointerEnd}
+            className="relative w-full h-full rounded-[calc(2.2rem-2.5px)] bg-[#FFFFFF] overflow-hidden select-none touch-none"
+          >
             <svg
               viewBox="0 0 400 400"
               aria-hidden="true"
               className="absolute inset-0 w-full h-full pointer-events-none"
             >
-              {/* Crisp Dragon-Radar square grid */}
+              {/* Static white-and-color capsule texture + crisp static square grid */}
               <g>
-                {GRID_LINES.map((pos) => {
+                {COLOR_LINE_STRIPES.map((line, i) => (
+                  <line
+                    key={i}
+                    x1={line.x1}
+                    y1={line.y1}
+                    x2={line.x2}
+                    y2={line.y2}
+                    stroke={line.color}
+                    strokeWidth={line.width}
+                    strokeLinecap="round"
+                    opacity={line.opacity}
+                  />
+                ))}
+
+                {[40, 80, 120, 160, 200, 240, 280, 320, 360].map((pos) => {
                   const isCenterAxis = pos === 200;
                   return (
                     <React.Fragment key={pos}>
@@ -513,9 +670,11 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
                         x2={pos}
                         y2="400"
                         stroke={
-                          isCenterAxis ? 'rgba(0, 245, 180, 0.42)' : 'rgba(0, 245, 180, 0.2)'
+                          isCenterAxis
+                            ? 'rgba(30, 27, 75, 0.22)'
+                            : 'rgba(30, 27, 75, 0.11)'
                         }
-                        strokeWidth={isCenterAxis ? 1.5 : 1}
+                        strokeWidth={isCenterAxis ? 1.4 : 1}
                       />
                       <line
                         x1="0"
@@ -523,69 +682,96 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
                         x2="400"
                         y2={pos}
                         stroke={
-                          isCenterAxis ? 'rgba(0, 245, 180, 0.42)' : 'rgba(0, 245, 180, 0.2)'
+                          isCenterAxis
+                            ? 'rgba(30, 27, 75, 0.22)'
+                            : 'rgba(30, 27, 75, 0.11)'
                         }
-                        strokeWidth={isCenterAxis ? 1.5 : 1}
+                        strokeWidth={isCenterAxis ? 1.4 : 1}
                       />
                     </React.Fragment>
                   );
                 })}
               </g>
 
-              {/* Inner rounded-square border */}
-              <rect
-                x="12"
-                y="12"
-                width="376"
-                height="376"
-                rx="26"
-                fill="none"
-                stroke="rgba(0, 245, 180, 0.3)"
-                strokeWidth="1.2"
-              />
-
-              {/* Subtle grid scale tag */}
-              <text
-                x="374"
-                y="28"
-                textAnchor="end"
-                fill="rgba(0, 245, 180, 0.72)"
-                fontSize="10"
-                fontFamily="JetBrains Mono, ui-monospace, monospace"
-                fontWeight="700"
-              >
-                {rangeM}m
-              </text>
-
-              {/* Cardinal compass markers */}
+              {/* Cardinal compass markers rotating smoothly around rim */}
               {cardinals.map((c) => {
-                const rad = ((c.deg - heading - 90) * Math.PI) / 180;
+                const rad = ((c.deg - headingMod360 - 90) * Math.PI) / 180;
                 const tx = 200 + Math.cos(rad) * 181;
                 const ty = 200 + Math.sin(rad) * 181;
+                const isNorth = c.label === 'N';
                 return (
-                  <text
-                    key={c.label}
-                    x={tx}
-                    y={ty}
-                    textAnchor="middle"
-                    dominantBaseline="central"
-                    fill={c.color}
-                    fontSize="12"
-                    fontFamily="Bricolage Grotesque, sans-serif"
-                    fontWeight="800"
-                  >
-                    {c.label}
-                  </text>
+                  <g key={c.label}>
+                    <circle
+                      cx={tx}
+                      cy={ty}
+                      r={isNorth ? 11 : 9.5}
+                      fill={isNorth ? '#FF1E7A' : 'rgba(255,255,255,0.92)'}
+                      stroke={isNorth ? '#FFFFFF' : 'rgba(30, 27, 75, 0.25)'}
+                      strokeWidth="1.2"
+                    />
+                    <text
+                      x={tx}
+                      y={ty}
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                      fill={isNorth ? '#FFFFFF' : c.color}
+                      fontSize="11"
+                      fontFamily="Bricolage Grotesque, sans-serif"
+                      fontWeight="800"
+                    >
+                      {c.label}
+                    </text>
+                  </g>
                 );
               })}
             </svg>
 
-            {/* Single center dot for your exact location */}
+            {/* Top-right compact meter badge & compass reset toggle */}
+            <div className="absolute top-3 right-3 z-30 flex items-center gap-1.5">
+              <span className="px-2 py-0.5 rounded-full bg-[#0F172A]/90 text-white text-[10px] font-mono font-extrabold shadow-sm pointer-events-none">
+                {rangeM}m
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  if (manualOffsetDeg !== 0 || !compassFollow) {
+                    setManualOffsetDeg(0);
+                    setCompassFollow(true);
+                  } else {
+                    setCompassFollow(false);
+                  }
+                }}
+                title={
+                  compassFollow && manualOffsetDeg === 0
+                    ? 'Brújula activa (toca para fijar Norte)'
+                    : 'Volver a brújula automática'
+                }
+                className={`px-2 py-0.5 rounded-full border text-[10px] font-mono font-bold flex items-center gap-1 shadow-sm cursor-pointer transition-colors ${
+                  compassFollow && manualOffsetDeg === 0
+                    ? 'bg-[#0F172A]/90 border-[#00E5FF] text-[#00E5FF]'
+                    : 'bg-white/95 border-[#FF1E7A] text-[#FF1E7A]'
+                }`}
+              >
+                {manualOffsetDeg !== 0 ? (
+                  <>
+                    <RotateCcw className="w-2.5 h-2.5" />
+                    <span>Centrar</span>
+                  </>
+                ) : (
+                  <>
+                    <Compass className="w-2.5 h-2.5" />
+                    <span>{compassFollow ? `${Math.round(headingMod360)}°` : 'Norte'}</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {/* Single blinking green center dot for your exact location */}
             <div
               aria-label="Tu ubicación actual"
               className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none z-10 flex items-center justify-center"
             >
-              <span className="w-3.5 h-3.5 rounded-full bg-[#BFFF00] ring-2 ring-white shadow-[0_0_16px_rgba(191,255,0,0.95)]" />
+              <span className="w-4 h-4 rounded-full bg-[#22C55E] ring-[2.5px] ring-white center-dot-blink" />
             </div>
 
             {/* Private local tent / basecamp pin (strictly on-device) */}
@@ -596,20 +782,26 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
                 style={{
                   left: `${plottedTent.xPct}%`,
                   top: `${plottedTent.yPct}%`,
-                  opacity: plottedTent.clamped ? 0.88 : 1,
+                  opacity: plottedTent.clamped ? 0.9 : 1,
                 }}
                 className="absolute -translate-x-1/2 -translate-y-1/2 z-20 flex flex-col items-center gap-0.5 cursor-pointer transition-transform hover:scale-110 active:scale-95"
               >
-                <span className="w-9 h-9 rounded-full bg-[#1C2A09] border-2 border-[#BFFF00] shadow-[0_0_16px_rgba(191,255,0,0.75)] flex items-center justify-center text-base">
+                <span
+                  style={{
+                    width: `${scaleSizes.tentPx}px`,
+                    height: `${scaleSizes.tentPx}px`,
+                  }}
+                  className="rounded-full bg-[#0F172A] border-2 border-[#19F59E] shadow-[0_4px_14px_rgba(15,23,42,0.3)] flex items-center justify-center text-base transition-[width,height] duration-200"
+                >
                   ⛺
                 </span>
-                <span className="px-1.5 py-0.5 rounded-md bg-[#060310]/94 border border-[#BFFF00]/75 text-[9px] font-bold text-[#E7FF9E] whitespace-nowrap shadow-md">
+                <span className="px-1.5 py-0.5 rounded-md bg-[#0F172A]/90 text-[9px] font-bold text-[#8EFFD1] whitespace-nowrap shadow-sm">
                   Mi tienda · {nav.hasFix ? formatDist(plottedTent.distM) : 'Local'}
                 </span>
               </button>
             )}
 
-            {/* "Zona en llamas" animated flame clusters where 2+ spots are being published */}
+            {/* "Zona en llamas" animated flame clusters */}
             {hotZones.map((zone) => (
               <React.Fragment key={zone.id}>
                 <div
@@ -620,7 +812,7 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
                     width: `${zone.auraSizePx}px`,
                     height: `${zone.auraSizePx}px`,
                     background:
-                      'radial-gradient(circle, rgba(255,107,0,0.46) 0%, rgba(255,30,122,0.24) 48%, rgba(255,107,0,0) 74%)',
+                      'radial-gradient(circle, rgba(255,107,0,0.35) 0%, rgba(255,30,122,0.18) 50%, rgba(255,107,0,0) 75%)',
                   }}
                   className="absolute rounded-full pointer-events-none z-10 flame-zone-aura"
                 />
@@ -633,24 +825,18 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
                 >
                   <span
                     aria-hidden="true"
-                    className="text-lg leading-none drop-shadow-[0_0_10px_rgba(255,107,0,0.95)] flame-symbol-flicker"
+                    className="text-lg leading-none drop-shadow-[0_2px_6px_rgba(255,107,0,0.75)] flame-symbol-flicker"
                   >
                     {zone.flames}
-                  </span>
-                  <span className="max-w-[152px] truncate px-1.5 py-0.5 rounded-md bg-[#2A0E05]/92 border border-[#FF6B00]/80 text-[9px] font-extrabold text-[#FFD199] whitespace-nowrap shadow-md">
-                    {zone.crownedCallsign
-                      ? `Zona en llamas · 👑 ${zone.crownedCallsign}`
-                      : `Zona en llamas · ${zone.spotCount}`}
                   </span>
                 </button>
               </React.Fragment>
             ))}
 
-            {/* Live shared photo waypoint pins with 👑 Coronado crown, 1-tap ❤️ Like, emoji, and phrase */}
-            {plottedSpots.map(({spot, distM, clamped, xPct, yPct, ghostOpacity}) => {
+            {/* Clean Photo-Only Spots scaled dynamically by selected meters, showing #hashtag ONLY if entered */}
+            {plottedSpots.map(({spot, clamped, xPct, yPct, ghostOpacity}) => {
               const cat = getSocialSpotCategory(spot.category);
-              const remaining = formatRemaining(spot.expiresAt, nowMs);
-              const phrase = spot.note.trim();
+              const hashtag = formatSpotHashtag(spot.note);
               const rxMap = spotReactions[spot.id];
               const likeSenders = rxMap?.like ?? [];
               const likeCount = likeSenders.length;
@@ -662,7 +848,7 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
                   style={{
                     left: `${xPct}%`,
                     top: `${yPct}%`,
-                    opacity: clamped ? ghostOpacity * 0.86 : ghostOpacity,
+                    opacity: clamped ? ghostOpacity * 0.88 : ghostOpacity,
                   }}
                   className={`absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center gap-1 ${
                     isCrowned ? 'z-[25]' : 'z-20'
@@ -673,7 +859,7 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
                       <span
                         aria-label="Coronado de la zona en llamas"
                         title="Coronado de la zona en llamas"
-                        className="absolute -top-4 left-1/2 -translate-x-1/2 text-lg leading-none drop-shadow-[0_0_10px_rgba(255,214,0,0.95)] crown-float pointer-events-none z-30"
+                        className="absolute -top-4 left-1/2 -translate-x-1/2 text-base leading-none drop-shadow-[0_2px_6px_rgba(255,184,0,0.9)] crown-float pointer-events-none z-30"
                       >
                         👑
                       </span>
@@ -685,28 +871,24 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
                     >
                       <span
                         style={{
+                          width: `${scaleSizes.spotPx}px`,
+                          height: `${scaleSizes.spotPx}px`,
                           backgroundColor: isCrowned ? '#FFD600' : cat.color,
                           boxShadow: isCrowned
-                            ? '0 0 24px rgba(255, 214, 0, 0.85)'
-                            : `0 0 18px ${cat.color}88`,
+                            ? '0 4px 18px rgba(255, 184, 0, 0.7)'
+                            : '0 4px 14px rgba(15, 23, 42, 0.28)',
                         }}
-                        className="w-12 h-12 sm:w-14 sm:h-14 rounded-full p-[2.5px] block"
+                        className="rounded-full p-[2.5px] block transition-[width,height] duration-200"
                       >
                         <img
                           src={`data:${spot.mimeType};base64,${spot.photoBase64}`}
-                          alt={phrase || cat.label}
+                          alt={hashtag || 'Spot'}
                           referrerPolicy="no-referrer"
-                          className="w-full h-full rounded-full object-cover bg-[#1A0F38]"
+                          className="w-full h-full rounded-full object-cover bg-white"
                         />
                       </span>
                     </button>
-                    <span
-                      aria-hidden="true"
-                      style={{borderColor: isCrowned ? '#FFD600' : cat.color}}
-                      className="absolute -top-1.5 -right-1.5 w-6 h-6 rounded-full bg-[#060310] border text-xs flex items-center justify-center shadow-md pointer-events-none"
-                    >
-                      {cat.emoji}
-                    </span>
+
                     <button
                       type="button"
                       disabled={isRadioOffline}
@@ -718,10 +900,10 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
                           ? `Quitar like (${likeCount})`
                           : `Dar like a este spot (${likeCount})`
                       }
-                      className={`absolute -bottom-1.5 -right-2 px-1.5 py-0.5 rounded-full border text-[10px] font-mono font-extrabold shadow-md flex items-center gap-0.5 cursor-pointer transition-transform active:scale-90 disabled:opacity-45 ${
+                      className={`absolute -bottom-1.5 -right-2 px-1.5 py-0.5 rounded-full border text-[9px] font-mono font-extrabold shadow-sm flex items-center gap-0.5 cursor-pointer transition-transform active:scale-90 disabled:opacity-45 ${
                         userLiked
-                          ? 'bg-[#FF1E7A] border-[#FF85B7] text-white'
-                          : 'bg-[#060310] border-[#FF1E7A]/70 text-[#FF85B7] hover:bg-[#2A0B20]'
+                          ? 'bg-[#FF1E7A] border-[#FF1E7A] text-white'
+                          : 'bg-[#0F172A] border-[#FF1E7A]/80 text-[#FF85B7] hover:bg-[#1E293B]'
                       }`}
                     >
                       <span aria-hidden="true">❤️</span>
@@ -729,29 +911,25 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
                     </button>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setSelectedSpotId(spot.id)}
-                    style={{borderColor: isCrowned ? '#FFD600' : cat.color}}
-                    className={`max-w-[140px] px-2 py-0.5 rounded-md border text-[10px] font-bold leading-tight truncate shadow-md flex items-center gap-1 cursor-pointer ${
-                      isCrowned
-                        ? 'bg-[#241904]/95 text-[#FFF2B2]'
-                        : 'bg-[#060310]/94 text-white'
-                    }`}
-                  >
-                    <span className="truncate">
-                      {isCrowned ? '👑 ' : ''}
-                      {phrase ? phrase : `${cat.emoji} ${cat.label}`}
-                    </span>
-                    <span className="font-mono text-[9px] text-[#BDB2DC] shrink-0">
-                      · {clamped ? formatDist(distM) : remaining}
-                    </span>
-                  </button>
+                  {hashtag && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSpotId(spot.id)}
+                      style={{borderColor: isCrowned ? '#FFD600' : cat.color}}
+                      className={`max-w-[118px] px-2 py-0.5 rounded-full border text-[10px] font-extrabold leading-tight truncate shadow-sm cursor-pointer ${
+                        isCrowned
+                          ? 'bg-[#241904] text-[#FFF2B2]'
+                          : 'bg-[#0F172A]/92 text-white'
+                      }`}
+                    >
+                      {hashtag}
+                    </button>
+                  )}
                 </div>
               );
             })}
 
-            {/* 30-second anonymous Alert Flash emoji waypoints (emoji only, zero text, zero sender) */}
+            {/* 30-second anonymous Alert Flash emoji waypoints */}
             {plottedFlashAlerts.map(({flash, clamped, xPct, yPct, fadeOpacity}) => {
               const isSelected = selectedFlashId === flash.id;
               return (
@@ -765,14 +943,16 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
                   style={{
                     left: `${xPct}%`,
                     top: `${yPct}%`,
+                    width: `${scaleSizes.flashPx}px`,
+                    height: `${scaleSizes.flashPx}px`,
                     opacity: clamped ? fadeOpacity * 0.88 : fadeOpacity,
-                    borderColor: isSelected ? '#FFFFFF' : flash.color,
+                    borderColor: isSelected ? '#0F172A' : flash.color,
                     boxShadow: isSelected
-                      ? `0 0 24px ${flash.color}, 0 0 10px rgba(255,255,255,0.9)`
-                      : `0 0 18px ${flash.color}CC`,
+                      ? `0 0 20px ${flash.color}`
+                      : `0 4px 14px rgba(15, 23, 42, 0.28)`,
                   }}
-                  className={`absolute -translate-x-1/2 -translate-y-1/2 z-[26] w-11 h-11 rounded-full border-2 bg-[#07061C]/95 flex items-center justify-center text-xl leading-none cursor-pointer transition-transform hover:scale-110 active:scale-95 ${
-                    isSelected ? 'scale-115 ring-2 ring-white/80' : ''
+                  className={`absolute -translate-x-1/2 -translate-y-1/2 z-[26] rounded-full border-2 bg-[#0F172A]/95 flex items-center justify-center text-lg leading-none cursor-pointer transition-all hover:scale-110 active:scale-95 ${
+                    isSelected ? 'scale-115 ring-2 ring-[#0F172A]/60' : ''
                   }`}
                 >
                   <span aria-hidden="true">{flash.emoji}</span>
@@ -780,37 +960,23 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
               );
             })}
 
-            {/* Minimal GPS line inside bottom edge when empty */}
+            {/* Minimal empty hint at bottom of white canvas */}
             {liveSpots.length === 0 && liveFlashAlerts.length === 0 && (
-              <div className="absolute inset-x-6 bottom-5 pointer-events-none rounded-xl bg-[#060310]/88 border border-[#342362] px-3 py-2 text-center text-xs text-[#DDD6F3]">
+              <div className="absolute inset-x-6 bottom-4 pointer-events-none rounded-full bg-[#0F172A]/88 px-3.5 py-1.5 text-center text-[11px] font-medium text-white shadow-md">
                 Mapa despejado en {band.name}. Sube la primera foto para marcar el ambiente.
               </div>
             )}
           </div>
         </div>
 
-        {/* GPS readout + retry row */}
-        <div className="w-full flex items-center justify-between gap-2 text-xs text-[#9689BE] font-mono tabular-nums">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <Crosshair className="w-3.5 h-3.5 text-[#00E5FF] shrink-0" />
-            <span className="truncate">
-              {nav.hasFix
-                ? `GPS ±${Math.round(nav.accuracyM)}m · radio ${rangeM}m`
-                : nav.gpsStatus === 'denied'
-                  ? 'GPS bloqueado'
-                  : 'Buscando GPS...'}
-            </span>
+        {/* Walking marquee legend */}
+        <div className="w-full max-w-[400px] overflow-hidden rounded-xl border border-[#2B2568] bg-[#07061C] py-1.5">
+          <div className="marquee-walk-track text-xs font-display font-extrabold tracking-wider uppercase text-[#19F59E]">
+            <span className="px-6">🎉 Anima la fiesta</span>
+            <span className="px-6">🔥 Anima la fiesta</span>
+            <span className="px-6">🎉 Anima la fiesta</span>
+            <span className="px-6">🔥 Anima la fiesta</span>
           </div>
-          {!nav.hasFix && (
-            <button
-              type="button"
-              onClick={nav.retryGps}
-              className="text-[#BFFF00] font-sans font-bold underline underline-offset-2 flex items-center gap-1 shrink-0 cursor-pointer"
-            >
-              <RefreshCw className="w-3 h-3" />
-              Activar GPS
-            </button>
-          )}
         </div>
       </div>
 
@@ -832,8 +998,8 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
                   ? walkHint(
                       haversineMeters(nav.lat, nav.lng, selectedFlash.lat, selectedFlash.lng),
                       bearingDeg(nav.lat, nav.lng, selectedFlash.lat, selectedFlash.lng),
-                      heading,
-                      nav.hasHeading
+                      headingMod360,
+                      hasEffectiveOrientation
                     )
                   : 'Activa tu GPS para guiarte'}
               </div>
@@ -884,7 +1050,7 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
           className="flex-1 min-h-[46px] px-4 rounded-xl bg-[#19F59E] hover:bg-[#49FFBA] text-[#050414] font-display text-sm font-extrabold shadow-[0_8px_22px_rgba(25,245,158,0.28)] transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
         >
           <Plus className="w-4 h-4 stroke-[2.75]" />
-          <span>Marcar spot con foto (15 min)</span>
+          <span>Marcar spot con foto (20 min)</span>
         </button>
 
         <button
@@ -910,11 +1076,12 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
         <p className="text-xs text-[#FFD199]">{tentNotice}</p>
       )}
 
-      {/* Scrollable quick thumbnail strip of active ghost spots with instant 1-tap heart Like */}
+      {/* Scrollable quick thumbnail strip of active ghost spots */}
       {orderedLiveSpots.length > 0 && (
         <div className="flex gap-2.5 overflow-x-auto pb-1">
           {orderedLiveSpots.map((spot) => {
             const cat = getSocialSpotCategory(spot.category);
+            const hashtag = formatSpotHashtag(spot.note);
             const distM = haversineMeters(nav.lat, nav.lng, spot.lat, spot.lng);
             const likeSenders = spotReactions[spot.id]?.like ?? [];
             const likeCount = likeSenders.length;
@@ -937,16 +1104,10 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
                   <div className="relative h-20 w-full bg-[#15123B]">
                     <img
                       src={`data:${spot.mimeType};base64,${spot.photoBase64}`}
-                      alt={cat.label}
+                      alt={hashtag || cat.label}
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover"
                     />
-                    <span
-                      aria-hidden="true"
-                      className="absolute top-1.5 left-1.5 w-6 h-6 rounded-full bg-[#050414]/85 flex items-center justify-center text-xs"
-                    >
-                      {cat.emoji}
-                    </span>
                     {crownedInfo ? (
                       <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-full bg-[#241904]/94 border border-[#FFD600] text-[9px] font-extrabold text-[#FFE875]">
                         👑 Coronado
@@ -959,8 +1120,8 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
                       )
                     )}
                     <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 to-transparent px-2 pt-4 pb-1 flex items-center justify-between text-[10px] font-bold">
-                      <span style={{color: cat.color}} className="truncate">
-                        {spot.note.trim() || cat.label}
+                      <span style={{color: hashtag ? '#FFFFFF' : cat.color}} className="truncate">
+                        {hashtag || `${cat.emoji} ${cat.label}`}
                       </span>
                       <span className="font-mono tabular-nums text-white/90 shrink-0 ml-1">
                         {formatRemaining(spot.expiresAt, nowMs)}
@@ -1011,7 +1172,7 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
                   Marcar spot en el mapa
                 </h3>
                 <p className="text-xs text-[#9689BE]">
-                  Lo verán todos en {band.name} y se borra solo en 15 min
+                  Lo verán todos en {band.name} y se borra solo en 20 min
                 </p>
               </div>
               <button
@@ -1077,12 +1238,12 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
               )}
             </div>
 
-            {/* Social emoji + code word picker */}
+            {/* Simple emoji color ring picker */}
             <div>
               <span className="block text-xs font-semibold text-[#F7F4FF] mb-1.5">
-                Emoji y ambiente
+                Ambiente rápido
               </span>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-4 gap-2">
                 {SOCIAL_SPOT_CATEGORIES.map((cat) => {
                   const active = category === cat.id;
                   return (
@@ -1095,7 +1256,7 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
                         backgroundColor: active ? cat.color : '#0B061A',
                         color: active ? (cat.darkInk ? '#080412' : '#FFFFFF') : '#F7F4FF',
                       }}
-                      className="min-h-[48px] px-2 py-2 rounded-xl border text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 truncate"
+                      className="min-h-[46px] px-1.5 py-1.5 rounded-xl border text-[11px] font-bold transition-all cursor-pointer flex flex-col items-center justify-center gap-0.5 truncate"
                     >
                       <span aria-hidden="true" className="text-base leading-none">
                         {cat.emoji}
@@ -1110,24 +1271,31 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
               </p>
             </div>
 
-            {/* Optional short note */}
+            {/* Optional #hashtag phrase (strict 12 character limit) */}
             <div>
               <label
                 htmlFor="spot-note"
                 className="flex items-center justify-between text-xs font-semibold text-[#BDB2DC] mb-1"
               >
-                <span>Nota corta (opcional)</span>
-                <span className="font-mono tabular-nums">{note.length}/36</span>
+                <span>Frase #hashtag (opcional)</span>
+                <span className="font-mono tabular-nums">
+                  {cleanComposerNote.length}/{SPOT_NOTE_MAX_LEN}
+                </span>
               </label>
-              <input
-                id="spot-note"
-                type="text"
-                maxLength={36}
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-                placeholder="Ej. Lado izquierdo del escenario"
-                className="w-full min-h-[42px] rounded-xl border border-[#2F205A] bg-[#0B061A] px-3 text-sm text-[#F7F4FF] placeholder:text-[#7D6FAD] focus:outline-none focus:border-[#00E5FF]"
-              />
+              <div className="flex items-center rounded-xl border border-[#2F205A] bg-[#0B061A] px-3 focus-within:border-[#00E5FF]">
+                <span className="text-sm font-mono font-extrabold text-[#00E5FF] mr-1 select-none">
+                  #
+                </span>
+                <input
+                  id="spot-note"
+                  type="text"
+                  maxLength={SPOT_NOTE_MAX_LEN}
+                  value={note}
+                  onChange={(e) => setNote(sanitizeSpotNoteInput(e.target.value))}
+                  placeholder="aftercamp"
+                  className="w-full min-h-[42px] bg-transparent text-sm text-[#F7F4FF] placeholder:text-[#7D6FAD] focus:outline-none"
+                />
+              </div>
             </div>
 
             {!nav.hasFix && (
@@ -1156,7 +1324,7 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
               disabled={!photo || !nav.hasFix || submitting || isRadioOffline}
               className="w-full min-h-[46px] rounded-xl bg-[#BFFF00] hover:bg-[#CCF533] text-[#080412] font-display text-sm font-extrabold transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
             >
-              {submitting ? 'Publicando...' : 'Publicar spot (15 min)'}
+              {submitting ? 'Publicando...' : 'Publicar spot (20 min)'}
             </button>
           </form>
         </div>
@@ -1170,9 +1338,10 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
         >
           {(() => {
             const cat = getSocialSpotCategory(selectedSpot.category);
+            const hashtag = formatSpotHashtag(selectedSpot.note);
             const distM = haversineMeters(nav.lat, nav.lng, selectedSpot.lat, selectedSpot.lng);
             const absBearing = bearingDeg(nav.lat, nav.lng, selectedSpot.lat, selectedSpot.lng);
-            const arrowDeg = nav.hasHeading ? absBearing - heading : absBearing;
+            const arrowDeg = hasEffectiveOrientation ? absBearing - headingMod360 : absBearing;
             const isSelf = selectedSpot.senderDeviceId === selfDeviceId;
             const isLinked = linkedPeerIds.includes(selectedSpot.senderDeviceId);
             const isPending = outgoingRadarTargetIds.includes(selectedSpot.senderDeviceId);
@@ -1185,7 +1354,7 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
                 <div className="relative aspect-[4/3] w-full bg-[#060310]">
                   <img
                     src={`data:${selectedSpot.mimeType};base64,${selectedSpot.photoBase64}`}
-                    alt={cat.label}
+                    alt={hashtag || cat.label}
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover"
                   />
@@ -1212,11 +1381,17 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
                       );
                     })()}
                     <div
-                      style={{color: cat.color}}
+                      style={{color: hashtag ? '#FFFFFF' : cat.color}}
                       className="font-display text-xl font-extrabold leading-tight flex items-center gap-2"
                     >
-                      <span aria-hidden="true">{cat.emoji}</span>
-                      <span>{cat.label}</span>
+                      {hashtag ? (
+                        <span>{hashtag}</span>
+                      ) : (
+                        <>
+                          <span aria-hidden="true">{cat.emoji}</span>
+                          <span>{cat.label}</span>
+                        </>
+                      )}
                     </div>
                     <div className="mt-0.5 text-xs text-[#DDD6F3] flex items-center gap-2 font-mono tabular-nums">
                       <span>
@@ -1233,11 +1408,7 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
                 </div>
 
                 <div className="p-4 space-y-3">
-                  {selectedSpot.note && (
-                    <p className="text-sm text-[#F7F4FF] leading-snug">{selectedSpot.note}</p>
-                  )}
-
-                  {/* Single ❤️ Like reaction (sync across mesh for spot's remaining TTL) */}
+                  {/* Single ❤️ Like reaction */}
                   {(() => {
                     const likeSenders = spotReactions[selectedSpot.id]?.like ?? [];
                     const userLiked = likeSenders.includes(selfDeviceId);
@@ -1281,7 +1452,7 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
                         </div>
                         <div className="min-w-0">
                           <div className="text-sm font-bold text-[#F7F4FF]">
-                            {walkHint(distM, absBearing, heading, nav.hasHeading)}
+                            {walkHint(distM, absBearing, headingMod360, hasEffectiveOrientation)}
                           </div>
                           <div className="text-[11px] font-mono tabular-nums text-[#9689BE]">
                             Rumbo {Math.round(absBearing)}° {cardinalShort(absBearing)}
@@ -1373,14 +1544,19 @@ export const SocialSpotRadarMap: React.FC<SocialSpotRadarMapProps> = ({
                     <Navigation2
                       style={{
                         color: '#BFFF00',
-                        transform: `rotate(${nav.hasHeading ? plottedTent.bearing - heading : plottedTent.bearing}deg)`,
+                        transform: `rotate(${hasEffectiveOrientation ? plottedTent.bearing - headingMod360 : plottedTent.bearing}deg)`,
                       }}
                       className="w-5 h-5 fill-current"
                     />
                   </div>
                   <div className="min-w-0">
                     <div className="text-sm font-bold text-[#F7F4FF]">
-                      {walkHint(plottedTent.distM, plottedTent.bearing, heading, nav.hasHeading)}
+                      {walkHint(
+                        plottedTent.distM,
+                        plottedTent.bearing,
+                        headingMod360,
+                        hasEffectiveOrientation
+                      )}
                     </div>
                     <div className="text-[11px] font-mono tabular-nums text-[#9689BE]">
                       Rumbo {Math.round(plottedTent.bearing)}° {cardinalShort(plottedTent.bearing)}

@@ -38,14 +38,6 @@ function formatDuration(ms?: number): string {
   return `${m}:${s}`;
 }
 
-function formatClockTime(ts: number): string {
-  try {
-    return new Date(ts).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
-  } catch {
-    return '';
-  }
-}
-
 export const EphemeralFeed: React.FC<EphemeralFeedProps> = ({
   band,
   messages,
@@ -129,8 +121,8 @@ export const EphemeralFeed: React.FC<EphemeralFeedProps> = ({
           {band.name} · {band.codename}
         </h3>
         <p className="mt-1.5 max-w-sm text-xs text-[#BDB2DC] leading-relaxed">
-          Escribe un mensaje rápido o mantén PTT para hablar. Desde cualquier mensaje puedes enviar
-          una invitación de encuentro para abrir el radar mutuo.
+          Escribe un mensaje rápido (se borra en segundos sin rastro) o mantén PTT para hablar.
+          Desde cualquier mensaje puedes invitar al radar mutuo.
         </p>
       </div>
     );
@@ -195,13 +187,6 @@ export const EphemeralFeed: React.FC<EphemeralFeedProps> = ({
                   </div>
                 )}
                 <p className="text-sm leading-snug whitespace-pre-wrap break-words">{body}</p>
-                <div
-                  className={`mt-1 text-[10px] font-mono tabular-nums text-right ${
-                    isSelf ? 'text-white/75' : 'text-[#9689BE]'
-                  }`}
-                >
-                  {formatClockTime(packet.createdAt)}
-                </div>
               </article>
             </div>
           );

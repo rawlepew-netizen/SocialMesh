@@ -106,8 +106,7 @@ export const AmberComposerModal: React.FC<AmberComposerModalProps> = ({
 
         <p className="mt-1 text-xs text-[#BDB2DC] leading-relaxed">
           Elige una alerta para <strong className="text-[#F7F4FF]">{band.name}</strong>. Marca su
-          emoji en tu punto GPS por {FLASH_ALERT_TTL_SECONDS}s de forma anónima, sin mostrar quién
-          la envió.
+          emoji de forma anónima por {FLASH_ALERT_TTL_SECONDS}s, sin mostrar quién la envió.
         </p>
 
         <form onSubmit={handleSubmit} className="mt-4 space-y-3.5">
@@ -148,24 +147,16 @@ export const AmberComposerModal: React.FC<AmberComposerModalProps> = ({
             })}
           </div>
 
-          <div
-            className={`rounded-xl border px-3 py-2 text-xs flex items-center justify-between gap-2 ${
-              nav.hasFix
-                ? 'border-[#19F59E]/45 bg-[#07271F] text-[#9EFFD8]'
-                : 'border-[#FF8A00]/60 bg-[#FF8A00]/12 text-[#FFD199]'
-            }`}
-          >
-            <span className="flex items-center gap-1.5 min-w-0 truncate">
-              <Crosshair className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">
-                {nav.hasFix
-                  ? `Punto GPS listo (±${Math.round(nav.accuracyM)}m)`
-                  : nav.gpsStatus === 'denied'
-                    ? 'Permite el GPS para fijar el waypoint obligatorio.'
-                    : 'Esperando tu señal GPS obligatoria...'}
+          {!nav.hasFix && (
+            <div className="rounded-xl border border-[#FF8A00]/60 bg-[#FF8A00]/12 text-[#FFD199] px-3 py-2 text-xs flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 min-w-0 truncate">
+                <Crosshair className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  {nav.gpsStatus === 'denied'
+                    ? 'Permite la ubicación para fijar el punto.'
+                    : 'Buscando ubicación...'}
+                </span>
               </span>
-            </span>
-            {!nav.hasFix && (
               <button
                 type="button"
                 onClick={nav.retryGps}
@@ -174,8 +165,8 @@ export const AmberComposerModal: React.FC<AmberComposerModalProps> = ({
                 <RefreshCw className="w-3 h-3" />
                 Reintentar
               </button>
-            )}
-          </div>
+            </div>
+          )}
 
           {errorMsg && (
             <p className="text-xs font-medium text-[#FF6B81]">{errorMsg}</p>

@@ -64,8 +64,8 @@ export function saveGender(gender: UserGender): void {
   }
 }
 
-/** Shared photo spots expire automatically after 15 minutes in RAM. */
-export const SPOT_TTL_SECONDS = 900;
+/** Shared photo spots expire automatically after 20 minutes in RAM. */
+export const SPOT_TTL_SECONDS = 1200;
 export const SPOT_TTL_MS = SPOT_TTL_SECONDS * 1000;
 
 /** Alert Flash waypoints expire automatically after 30 seconds in RAM. */
@@ -104,16 +104,37 @@ export interface FlashAlertWaypoint {
   expiresAt: number;
 }
 
+export const SPOT_NOTE_MAX_LEN = 12;
+
+export function sanitizeSpotNote(raw: string): string {
+  return raw
+    .replace(/#/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, SPOT_NOTE_MAX_LEN);
+}
+
+export function sanitizeSpotNoteInput(raw: string): string {
+  return raw
+    .replace(/#/g, '')
+    .replace(/^\s+/, '')
+    .slice(0, SPOT_NOTE_MAX_LEN);
+}
+
+export function formatSpotHashtag(raw: string): string {
+  const clean = sanitizeSpotNote(raw);
+  return clean ? `#${clean}` : '';
+}
+
 export type SocialSpotCategoryId =
+  | 'fuego'
   | 'fiesta'
-  | 'prendido'
-  | 'chicas'
-  | 'chicos'
-  | 'enfadosos'
-  | 'tragos'
+  | 'cerveza'
   | 'musica'
   | 'camp'
-  | 'chill';
+  | 'agua'
+  | 'comida'
+  | 'vibra';
 
 export interface SocialSpotCategory {
   id: SocialSpotCategoryId;
@@ -126,51 +147,27 @@ export interface SocialSpotCategory {
 
 export const SOCIAL_SPOT_CATEGORIES: SocialSpotCategory[] = [
   {
-    id: 'fiesta',
-    emoji: '🎉',
-    label: 'Fiesta',
-    hint: 'Se armó en grande aquí',
-    color: '#FF2E97',
-    darkInk: false,
-  },
-  {
-    id: 'prendido',
+    id: 'fuego',
     emoji: '🔥',
-    label: 'Prendido',
-    hint: 'Buen ambiente y baile a tope',
+    label: 'Fuego',
+    hint: 'Buen ambiente a tope',
     color: '#FF6B00',
     darkInk: false,
   },
   {
-    id: 'chicas',
-    emoji: '💃',
-    label: 'Chicas',
-    hint: 'Grupo animado en esta zona',
-    color: '#F04BFF',
+    id: 'fiesta',
+    emoji: '🎉',
+    label: 'Fiesta',
+    hint: 'Se armó en grande aquí',
+    color: '#FF1E7A',
     darkInk: false,
   },
   {
-    id: 'chicos',
-    emoji: '🕺',
-    label: 'Chicos',
-    hint: 'Banda prendida en este punto',
-    color: '#00E5FF',
-    darkInk: true,
-  },
-  {
-    id: 'enfadosos',
-    emoji: '😒',
-    label: 'Enfadosos',
-    hint: 'Mejor rodear esta parte',
-    color: '#FF4757',
-    darkInk: false,
-  },
-  {
-    id: 'tragos',
+    id: 'cerveza',
     emoji: '🍻',
-    label: 'Tragos',
-    hint: 'Chelas, barra o promos cerca',
-    color: '#FFE600',
+    label: 'Cerveza',
+    hint: 'Chelas, barra o promos',
+    color: '#FFB800',
     darkInk: true,
   },
   {
@@ -178,31 +175,53 @@ export const SOCIAL_SPOT_CATEGORIES: SocialSpotCategory[] = [
     emoji: '🎶',
     label: 'Música',
     hint: 'Buen DJ, banda o escenario',
-    color: '#A855F7',
+    color: '#5B4BFF',
     darkInk: false,
   },
   {
     id: 'camp',
     emoji: '⛺',
     label: 'Camp',
-    hint: 'Casas de campaña o punto base',
-    color: '#BFFF00',
+    hint: 'Tiendas o punto base',
+    color: '#19F59E',
     darkInk: true,
   },
   {
-    id: 'chill',
-    emoji: '😎',
-    label: 'Chill',
-    hint: 'Espacio relax para platicar',
-    color: '#00F5B4',
+    id: 'agua',
+    emoji: '💧',
+    label: 'Agua',
+    hint: 'Agua, hielo o sombra',
+    color: '#00E5FF',
     darkInk: true,
+  },
+  {
+    id: 'comida',
+    emoji: '🍔',
+    label: 'Comida',
+    hint: 'Tacos, snacks o foodtruck',
+    color: '#FF8A00',
+    darkInk: false,
+  },
+  {
+    id: 'vibra',
+    emoji: '⚡',
+    label: 'Vibra',
+    hint: 'Punto clave o energía top',
+    color: '#1D4ED8',
+    darkInk: false,
   },
 ];
 
 const LEGACY_CATEGORY_MAP: Record<string, SocialSpotCategoryId> = {
-  ambiente: 'prendido',
-  barra: 'tragos',
-  seguridad: 'enfadosos',
+  prendido: 'fuego',
+  ambiente: 'fuego',
+  tragos: 'cerveza',
+  barra: 'cerveza',
+  chicas: 'fiesta',
+  chicos: 'fiesta',
+  enfadosos: 'vibra',
+  seguridad: 'vibra',
+  chill: 'camp',
 };
 
 export function isSocialSpotCategoryId(val: unknown): val is SocialSpotCategoryId {

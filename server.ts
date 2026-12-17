@@ -372,6 +372,59 @@ async function startServer() {
     }
   });
 
+  app.get('/api/promo-video', async (_req, res) => {
+    try {
+      const fs = await import('fs');
+      const videoPath = '/tmp/social-mesh-promo.mp4';
+      if (!fs.existsSync(videoPath)) {
+        res.status(404).json({error: 'El video promocional aún no está disponible.'});
+        return;
+      }
+      res.download(videoPath, 'social-mesh-promo.mp4');
+    } catch {
+      res.status(500).json({error: 'Error sirviendo el video promocional.'});
+    }
+  });
+
+  app.get('/api/promo-photos.zip', async (_req, res) => {
+    try {
+      const fs = await import('fs');
+      const zipPath = '/tmp/social-mesh-promo-photos.zip';
+      if (!fs.existsSync(zipPath)) {
+        res.status(404).json({error: 'El paquete de fotos promocionales aún no está disponible.'});
+        return;
+      }
+      res.download(zipPath, 'social-mesh-promo-photos.zip');
+    } catch {
+      res.status(500).json({error: 'Error sirviendo el paquete de fotos promocionales.'});
+    }
+  });
+
+  app.get('/api/promo-photo/:num', async (req, res) => {
+    try {
+      const fs = await import('fs');
+      const photoMap: Record<string, string> = {
+        '1': '01-mapa-y-radar-festival.jpg',
+        '2': '02-walkie-ptt-y-alert-flash.jpg',
+        '3': '03-campamento-morse-y-mapa.jpg',
+        '4': '04-campana-festival-4-celulares.jpg',
+      };
+      const fileName = photoMap[req.params.num];
+      if (!fileName) {
+        res.status(404).json({error: 'Foto promocional no encontrada.'});
+        return;
+      }
+      const targetPath = path.join('/tmp/promo-photos', fileName);
+      if (!fs.existsSync(targetPath)) {
+        res.status(404).json({error: 'Foto promocional aún no está disponible.'});
+        return;
+      }
+      res.download(targetPath, fileName);
+    } catch {
+      res.status(500).json({error: 'Error sirviendo la foto promocional.'});
+    }
+  });
+
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));

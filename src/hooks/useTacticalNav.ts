@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useMemo, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   isNativeAndroidApp,
   startNativeNavigationViaBridge,
@@ -25,6 +25,18 @@ export interface TacticalNavState {
 export const DEFAULT_TACTICAL_LAT = 19.432608;
 export const DEFAULT_TACTICAL_LNG = -99.133209;
 
+function extractDeviceOrientationHeading(e: DeviceOrientationEvent): number | null {
+  const webkitHeading = (e as unknown as {webkitCompassHeading?: number}).webkitCompassHeading;
+  if (typeof webkitHeading === 'number' && !Number.isNaN(webkitHeading)) {
+    return ((webkitHeading % 360) + 360) % 360;
+  }
+  if (typeof e.alpha === 'number' && !Number.isNaN(e.alpha)) {
+    // Prefer absolute orientation when alpha is referenced to magnetic north
+    return (((360 - e.alpha) % 360) + 360) % 360;
+  }
+  return null;
+}
+
 export function useTacticalNav(batterySaver = false): TacticalNavState {
   const [attempt, setAttempt] = useState(0);
   const [nav, setNav] = useState<Omit<TacticalNavState, 'retryGps'>>({
@@ -39,20 +51,27 @@ export function useTacticalNav(batterySaver = false): TacticalNavState {
     headingDeg: 0,
     speedMps: 0,
   });
+  const lastNativeHeadingMsRef = useRef<number>(0);
 
   const retryGps = useCallback(() => {
     setNav((prev) => {
       const nextStatus = prev.hasFix ? 'ready' : 'searching';
       return prev.gpsStatus === nextStatus ? prev : {...prev, gpsStatus: nextStatus};
     });
+    if (isNativeAndroidApp()) {
+      void startNativeNavigationViaBridge();
+    }
     setAttempt((n) => n + 1);
   }, []);
 
   useEffect(() => {
     if (isNativeAndroidApp()) {
-      void startNativeNavigationViaBridge();
+      // Subscribe BEFORE starting native tracker so initial telemetry snapshot is never missed
       const unsub = subscribeNativeNavTelemetry((t) => {
-        setNav({
+        if (t.hasHeading) {
+          lastNativeHeadingMsRef.current = Date.now();
+        }
+        setNav((prev) => ({
           hasFix: t.hasFix,
           gpsStatus: t.hasFix ? 'ready' : 'searching',
           lat: t.hasFix ? t.lat : DEFAULT_TACTICAL_LAT,
@@ -60,12 +79,40 @@ export function useTacticalNav(batterySaver = false): TacticalNavState {
           accuracyM: t.accuracyM,
           altitudeM: t.altitudeM,
           hasBarometer: t.hasBarometer,
-          hasHeading: t.hasHeading,
-          headingDeg: t.headingDeg,
+          hasHeading: t.hasHeading || prev.hasHeading,
+          headingDeg: t.hasHeading ? t.headingDeg : prev.headingDeg,
           speedMps: t.speedMps,
-        });
+        }));
       });
+
+      void startNativeNavigationViaBridge();
+
+      // Passive WebView DeviceOrientation backup when native sensor takes >2s or stalls
+      const onOrientationFallback = (e: DeviceOrientationEvent) => {
+        if (Date.now() - lastNativeHeadingMsRef.current < 2000) return;
+        const deg = extractDeviceOrientationHeading(e);
+        if (deg === null) return;
+        setNav((prev) => ({
+          ...prev,
+          hasHeading: true,
+          headingDeg: deg,
+        }));
+      };
+
+      const onVisibility = () => {
+        if (!document.hidden) {
+          void startNativeNavigationViaBridge();
+        }
+      };
+
+      window.addEventListener('deviceorientationabsolute', onOrientationFallback as EventListener, true);
+      window.addEventListener('deviceorientation', onOrientationFallback, true);
+      document.addEventListener('visibilitychange', onVisibility);
+
       return () => {
+        document.removeEventListener('visibilitychange', onVisibility);
+        window.removeEventListener('deviceorientationabsolute', onOrientationFallback as EventListener, true);
+        window.removeEventListener('deviceorientation', onOrientationFallback, true);
         unsub();
         void stopNativeNavigationViaBridge();
       };
@@ -119,18 +166,12 @@ export function useTacticalNav(batterySaver = false): TacticalNavState {
     }
 
     const onOrientation = (e: DeviceOrientationEvent) => {
-      const webkitHeading = (e as unknown as {webkitCompassHeading?: number}).webkitCompassHeading;
-      let deg: number | null = null;
-      if (typeof webkitHeading === 'number' && !Number.isNaN(webkitHeading)) {
-        deg = webkitHeading;
-      } else if (typeof e.alpha === 'number' && !Number.isNaN(e.alpha)) {
-        deg = (360 - e.alpha) % 360;
-      }
+      const deg = extractDeviceOrientationHeading(e);
       if (deg !== null) {
         setNav((prev) => ({
           ...prev,
           hasHeading: true,
-          headingDeg: deg as number,
+          headingDeg: deg,
         }));
       }
     };

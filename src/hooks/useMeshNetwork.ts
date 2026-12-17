@@ -45,6 +45,7 @@ import {
   isSpotReactionId,
   isUserGender,
   loadSavedGender,
+  sanitizeSpotNote,
   saveGender,
   SPOT_TTL_SECONDS,
   type FlashAlertWaypoint,
@@ -988,7 +989,7 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
               id: pkt.id,
               bandId: pkt.bandId,
               category: s.category,
-              note: typeof s.note === 'string' ? s.note.slice(0, 36) : '',
+              note: typeof s.note === 'string' ? sanitizeSpotNote(s.note) : '',
               lat: s.lat,
               lng: s.lng,
               accM: typeof s.accM === 'number' ? s.accM : 25,
@@ -1680,7 +1681,7 @@ export function useMeshNetwork(initialBand: BandId = 'public') {
         {
           spot: {
             category,
-            note: note.trim().slice(0, 36),
+            note: sanitizeSpotNote(note),
             lat,
             lng,
             accM: Math.round(accM),

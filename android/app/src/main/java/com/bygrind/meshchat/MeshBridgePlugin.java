@@ -206,6 +206,13 @@ public class MeshBridgePlugin extends Plugin {
         plugin.getBridge().executeOnMainThread(() -> plugin.notifyListeners("navTelemetry", data));
     }
 
+    public static void refreshNavIfTracking() {
+        MeshBridgePlugin plugin = activeInstance.get();
+        if (plugin != null && plugin.navTracker != null) {
+            plugin.navTracker.refreshIfTracking();
+        }
+    }
+
     @Override
     public void load() {
         super.load();

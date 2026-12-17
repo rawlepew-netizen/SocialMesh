@@ -95,6 +95,28 @@
   }
 }
 
+@keyframes centerDotBlink {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+    box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.75), 0 0 14px rgba(25, 245, 158, 0.9);
+  }
+  50% {
+    transform: scale(1.18);
+    opacity: 0.72;
+    box-shadow: 0 0 0 9px rgba(34, 197, 94, 0), 0 0 22px rgba(25, 245, 158, 1);
+  }
+}
+
+@keyframes marqueeWalk {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
 .flame-zone-aura {
   animation: flameZonePulse 2.4s ease-in-out infinite;
 }
@@ -107,11 +129,23 @@
   animation: crownFloat 1.8s ease-in-out infinite;
 }
 
+.center-dot-blink {
+  animation: centerDotBlink 1.15s ease-in-out infinite;
+}
+
+.marquee-walk-track {
+  display: inline-flex;
+  width: max-content;
+  animation: marqueeWalk 11s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .mesh-blink-gray-blue,
   .flame-zone-aura,
   .flame-symbol-flicker,
-  .crown-float {
+  .crown-float,
+  .center-dot-blink,
+  .marquee-walk-track {
     animation: none;
   }
 }

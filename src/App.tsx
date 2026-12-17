@@ -29,6 +29,7 @@ import {triggerRadarProximityPulse, triggerSpotDoubleVibration} from './lib/audi
 import {haversineMeters} from './lib/tacticalMap';
 import {
   FLASH_ALERT_TTL_SECONDS,
+  formatSpotHashtag,
   getSocialSpotCategory,
   type FlashAlertPreset,
 } from './lib/socialSpots';
@@ -230,7 +231,7 @@ export default function App() {
           const cat = getSocialSpotCategory(spot.category);
           triggeredSpot = {
             spotId: spot.id,
-            label: spot.note.trim() || `${cat.emoji} ${cat.label}`,
+            label: formatSpotHashtag(spot.note) || `${cat.emoji} ${cat.label}`,
             distM,
           };
         }
@@ -396,7 +397,7 @@ export default function App() {
 
   const handleSendChat = useCallback(
     async (text: string) => {
-      await sendPacket('chat', {text: text.slice(0, 420), ...(gender ? {gender} : {})}, 1800);
+      await sendPacket('chat', {text: text.slice(0, 420), ...(gender ? {gender} : {})}, 45);
     },
     [sendPacket, gender]
   );
@@ -830,8 +831,9 @@ export default function App() {
                       </h1>
                     </div>
                     <div className="mt-0.5 text-xs font-mono tabular-nums text-[#C8C2F0] truncate">
-                      {getBandCipherCode(bandId, privateBands)} ·{' '}
-                      {activeBand.isPrivate ? 'Privada cifrada · QR' : 'Red social fantasma abierta'}
+                      {activeBand.isPrivate
+                        ? `${getBandCipherCode(bandId, privateBands)} · Privada cifrada · QR`
+                        : 'Red social fantasma abierta'}
                     </div>
                   </div>
 
@@ -860,57 +862,54 @@ export default function App() {
                     )}
 
                     {(() => {
-                      let statusTone = 'mesh-blink-gray-blue';
-                      let pillLabel = 'Nodo activo';
-                      let noticeText =
-                        connectionState === 'connected'
-                          ? `Nodo activo (${socialSpots.length + decodedMessages.length} en caché RAM).`
-                          : 'Nodo activo · buscando enlace local entre dispositivos.';
+                      let statusTone = 'border-[#FACC15] bg-[#292107] text-[#FDE047] hover:bg-[#362B09]';
+                      let pillLabel = 'Solo nodo';
+                      let noticeText = 'Solo nodo por ahora.';
 
                       if (isNativeAndroid) {
                         if (!nativeMeshStatus || !nativeMeshStatus.permissionsGranted) {
-                          statusTone = 'border-[#FF4757]/70 bg-[#2A0E1B] text-[#FF8FA3]';
-                          pillLabel = 'Permisos';
+                          statusTone = 'border-[#FACC15] bg-[#292107] text-[#FDE047]';
+                          pillLabel = 'Solo nodo';
                           noticeText =
                             'Faltan permisos Bluetooth o Ubicación — toca para volver a solicitar.';
                         } else if (!nativeMeshStatus.bluetoothEnabled) {
-                          statusTone = 'border-[#FF9F2E]/70 bg-[#261A0A] text-[#FFD599]';
-                          pillLabel = 'BT Off';
+                          statusTone = 'border-[#FACC15] bg-[#292107] text-[#FDE047]';
+                          pillLabel = 'Solo nodo';
                           noticeText = 'Bluetooth apagado — enciéndelo para enlazar con el festival.';
                         } else if (!nativeMeshStatus.locationEnabled) {
-                          statusTone = 'border-[#FF9F2E]/70 bg-[#261A0A] text-[#FFD599]';
-                          pillLabel = 'GPS Off';
-                          noticeText = 'Ubicación apagada — actívala para detectar nodos Bluetooth P2P.';
-                        } else if (isRadioOffline) {
-                          statusTone =
-                            'border-[#C084FC]/70 bg-[#22123E] text-[#E6CEFF] hover:bg-[#2E1952]';
-                          pillLabel =
-                            nativeMeshStatus.connectedPeers > 0
-                              ? `Nodo activo · ${nativeMeshStatus.connectedPeers}`
-                              : 'Nodo activo';
-                          noticeText = `Nodo activo para los demás (sin recibir mensajes) · ${nativeMeshStatus.connectedPeers} enlazado(s) · ${nativeMeshStatus.cachedPackets} en caché RAM.`;
+                          statusTone = 'border-[#FACC15] bg-[#292107] text-[#FDE047]';
+                          pillLabel = 'Solo nodo';
+                          noticeText = 'Ubicación apagada — actívala para detectar nodos cercanos.';
                         } else if (nativeMeshStatus.connectedPeers >= 1) {
                           statusTone =
-                            'border-[#BFFF00] bg-[#1A2912] text-[#BFFF00] hover:bg-[#233818]';
-                          pillLabel = `Nodo activo · ${nativeMeshStatus.connectedPeers}`;
-                          noticeText = `${nativeMeshStatus.connectedPeers} nodo(s) Bluetooth conectado(s) · ${nativeMeshStatus.cachedPackets} paquetes en relevo RAM.`;
-                        } else if (nativeMeshStatus.discoveredPeers > 0) {
+                            'border-[#22C55E] bg-[#0B2917] text-[#4ADE80] hover:bg-[#0F3820]';
+                          pillLabel = 'Activo';
+                          noticeText = 'Enlace activo en la malla.';
+                        } else if (
+                          !isRadioOffline &&
+                          (nativeMeshStatus.isDiscovering ||
+                            nativeMeshStatus.isAdvertising ||
+                            nativeMeshStatus.discoveredPeers > 0)
+                        ) {
                           statusTone =
-                            'border-[#00E5FF] bg-[#082230] text-[#00E5FF] hover:bg-[#0D3044]';
-                          pillLabel = 'Nodo activo';
-                          noticeText = `${nativeMeshStatus.discoveredPeers} teléfono(s) detectado(s) cerca, enlazando Bluetooth...`;
+                            'border-[#3B82F6] bg-[#0A1E42] text-[#60A5FA] hover:bg-[#102A5C]';
+                          pillLabel = 'Buscando nodos';
+                          noticeText = 'Buscando nodos cercanos...';
                         } else {
-                          pillLabel = 'Nodo activo';
-                          noticeText = `Nodo activo buscando compañeros (${nativeMeshStatus.cachedPackets} en caché RAM).`;
+                          statusTone = 'border-[#FACC15] bg-[#292107] text-[#FDE047]';
+                          pillLabel = 'Solo nodo';
+                          noticeText = 'Solo este nodo por ahora.';
                         }
-                      } else if (isRadioOffline) {
-                        statusTone = 'border-[#C084FC]/70 bg-[#22123E] text-[#E6CEFF]';
-                        pillLabel = 'Nodo activo';
-                        noticeText = 'Nodo activo para los demás (sin recibir mensajes nuevos).';
-                      } else if (connectionState === 'connected') {
+                      } else if (connectionState === 'connected' && !isRadioOffline) {
                         statusTone =
-                          'border-[#00E5FF] bg-[#082230] text-[#00E5FF] hover:bg-[#0D3044]';
-                        pillLabel = 'Nodo activo';
+                          'border-[#22C55E] bg-[#0B2917] text-[#4ADE80] hover:bg-[#0F3820]';
+                        pillLabel = 'Activo';
+                        noticeText = 'Enlace activo en la malla.';
+                      } else if (connectionState === 'connecting' && !isRadioOffline) {
+                        statusTone =
+                          'border-[#3B82F6] bg-[#0A1E42] text-[#60A5FA] hover:bg-[#102A5C]';
+                        pillLabel = 'Buscando nodos';
+                        noticeText = 'Buscando nodos cercanos...';
                       }
 
                       return (
@@ -926,10 +925,10 @@ export default function App() {
                             setMeshStatusToast(noticeText);
                             meshToastTimerRef.current = setTimeout(() => {
                               setMeshStatusToast(null);
-                            }, 4200);
+                            }, 3500);
                           }}
                           title={noticeText}
-                          aria-label={`Estado de enlace Bluetooth: ${noticeText}`}
+                          aria-label={`Estado de malla: ${pillLabel}`}
                           className={`min-h-[34px] px-2.5 rounded-lg border flex items-center justify-center gap-1.5 text-[11px] font-mono font-bold transition-colors shrink-0 cursor-pointer ${statusTone}`}
                         >
                           <Radio className="w-3.5 h-3.5 shrink-0" />

@@ -301,88 +301,64 @@ export const FestivalRadarPanel: React.FC<FestivalRadarPanelProps> = ({
 
       ctx.beginPath();
       ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
-      ctx.fillStyle = '#070312';
+      ctx.fillStyle = '#04140D';
       ctx.fill();
 
       ctx.save();
       ctx.clip();
 
-      if (state.nav.hasHeading) {
-        const coneGrad = ctx.createRadialGradient(cx, cy, 4, cx, cy, outerR);
-        coneGrad.addColorStop(0, 'rgba(191, 255, 0, 0.22)');
-        coneGrad.addColorStop(0.75, 'rgba(191, 255, 0, 0.04)');
-        coneGrad.addColorStop(1, 'rgba(191, 255, 0, 0)');
-        ctx.beginPath();
-        ctx.moveTo(cx, cy);
-        ctx.arc(cx, cy, outerR, -Math.PI / 2 - 0.34, -Math.PI / 2 + 0.34);
-        ctx.closePath();
-        ctx.fillStyle = coneGrad;
-        ctx.fill();
-      }
-
-      if (!prefersReducedMotion && !isBatterySaver) {
-        sweepRad = (sweepRad + dt * 1.15) % (Math.PI * 2);
-        const wedgeSpan = 0.68;
-        const segments = 12;
-        for (let i = 0; i < segments; i++) {
-          const a0 = sweepRad - (wedgeSpan * (i + 1)) / segments;
-          const a1 = sweepRad - (wedgeSpan * i) / segments;
-          const alpha = (1 - i / segments) * 0.13;
-          ctx.beginPath();
-          ctx.moveTo(cx, cy);
-          ctx.arc(cx, cy, outerR, a0, a1);
-          ctx.closePath();
-          ctx.fillStyle = `rgba(0, 229, 255, ${alpha.toFixed(3)})`;
-          ctx.fill();
-        }
-        ctx.beginPath();
-        ctx.moveTo(cx, cy);
-        ctx.lineTo(cx + Math.cos(sweepRad) * outerR, cy + Math.sin(sweepRad) * outerR);
-        ctx.strokeStyle = 'rgba(0, 229, 255, 0.72)';
-        ctx.lineWidth = 1.4;
-        ctx.stroke();
-      }
+      // Subtle rotated Dragon-Ball square grid (cuadros), NO concentric circles inside
+      const plotMaxR = outerR - 24;
+      const cellStep = Math.max(24, outerR / 3.4);
 
       ctx.save();
       ctx.translate(cx, cy);
       ctx.rotate(-headingRad);
-      ctx.strokeStyle = 'rgba(196, 181, 253, 0.16)';
-      ctx.lineWidth = 1;
-      for (let i = 0; i < 4; i++) {
-        const ang = (i * Math.PI) / 4;
+      const gridExtent = outerR * 1.45;
+      for (let offset = -cellStep * 5; offset <= cellStep * 5; offset += cellStep) {
+        const isCenterAxis = Math.abs(offset) < 1;
+        ctx.strokeStyle = isCenterAxis
+          ? 'rgba(34, 197, 94, 0.52)'
+          : 'rgba(34, 197, 94, 0.26)';
+        ctx.lineWidth = isCenterAxis ? 1.5 : 1;
+
         ctx.beginPath();
-        ctx.moveTo(Math.cos(ang) * -outerR, Math.sin(ang) * -outerR);
-        ctx.lineTo(Math.cos(ang) * outerR, Math.sin(ang) * outerR);
+        ctx.moveTo(offset, -gridExtent);
+        ctx.lineTo(offset, gridExtent);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(-gridExtent, offset);
+        ctx.lineTo(gridExtent, offset);
         ctx.stroke();
       }
       ctx.restore();
 
-      const plotMaxR = outerR - 22;
-      const ringFractions = [0.33, 0.66, 1];
-      ctx.font = '600 10px "JetBrains Mono", ui-monospace, monospace';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'bottom';
-      for (const frac of ringFractions) {
-        const r = plotMaxR * frac;
+      if (!prefersReducedMotion && !isBatterySaver) {
+        sweepRad = (sweepRad + dt * 1.15) % (Math.PI * 2);
+        const beamGrad = ctx.createLinearGradient(
+          cx,
+          cy,
+          cx + Math.cos(sweepRad) * outerR,
+          cy + Math.sin(sweepRad) * outerR
+        );
+        beamGrad.addColorStop(0, 'rgba(25, 245, 158, 0.15)');
+        beamGrad.addColorStop(1, 'rgba(25, 245, 158, 0.65)');
         ctx.beginPath();
-        ctx.arc(cx, cy, r, 0, Math.PI * 2);
-        ctx.strokeStyle =
-          frac === 1 ? 'rgba(0, 229, 255, 0.48)' : 'rgba(196, 181, 253, 0.24)';
-        ctx.lineWidth = frac === 1 ? 1.4 : 1;
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + Math.cos(sweepRad) * outerR, cy + Math.sin(sweepRad) * outerR);
+        ctx.strokeStyle = beamGrad;
+        ctx.lineWidth = 1.6;
         ctx.stroke();
-
-        const labelDist = Math.round(state.radarRangeM * frac);
-        ctx.fillStyle = 'rgba(221, 214, 243, 0.78)';
-        ctx.fillText(formatMeters(labelDist), cx, cy - r + 13);
       }
 
       const cardinals = [
         {label: 'N', deg: 0, color: '#FF2E97'},
-        {label: 'E', deg: 90, color: '#DDD6F3'},
-        {label: 'S', deg: 180, color: '#DDD6F3'},
-        {label: 'O', deg: 270, color: '#DDD6F3'},
+        {label: 'E', deg: 90, color: '#A7F3D0'},
+        {label: 'S', deg: 180, color: '#A7F3D0'},
+        {label: 'O', deg: 270, color: '#A7F3D0'},
       ];
-      const cardinalR = outerR - 11;
+      const cardinalR = outerR - 12;
       ctx.font = '800 11px "Bricolage Grotesque", sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -392,86 +368,64 @@ export const FestivalRadarPanel: React.FC<FestivalRadarPanelProps> = ({
         ctx.fillText(c.label, cx + Math.cos(rad) * cardinalR, cy + Math.sin(rad) * cardinalR);
       }
 
+      // Draw each linked friend as a crisp green location pin (same symbol for sender & receiver)
       const hits: PlottedPeerHit[] = [];
       for (const peer of state.linkedRadarPeers) {
         const metric = state.peerMetrics[peer.deviceId];
         if (!metric) continue;
-        const color = state.peerColors[peer.deviceId]?.neon ?? '#FF2E97';
         const isSelected = peer.deviceId === state.selectedId;
 
         const normDist = Math.min(1, metric.distanceM / state.radarRangeM);
-        const r = metric.distanceM <= 2 ? 0 : Math.max(28, normDist * plotMaxR);
+        const r = metric.distanceM <= 2 ? 0 : Math.max(30, normDist * plotMaxR);
         const relRad = ((metric.bearingDeg - smoothHeadingRef.current - 90) * Math.PI) / 180;
         const px = cx + Math.cos(relRad) * r;
         const py = cy + Math.sin(relRad) * r;
 
         hits.push({deviceId: peer.deviceId, x: px, y: py});
 
-        if (r > 18) {
-          const startR = 11;
-          const endR = Math.max(startR + 6, r - (isSelected ? 15 : 12));
-          const sx = cx + Math.cos(relRad) * startR;
-          const sy = cy + Math.sin(relRad) * startR;
-          const ex = cx + Math.cos(relRad) * endR;
-          const ey = cy + Math.sin(relRad) * endR;
+        const pinColor = '#22C55E';
+        const pinScale = isSelected ? 1.18 : 1.0;
 
-          ctx.save();
-          ctx.beginPath();
-          if (!isSelected) ctx.setLineDash([4, 5]);
-          ctx.moveTo(sx, sy);
-          ctx.lineTo(ex, ey);
-          ctx.strokeStyle = color;
-          ctx.globalAlpha = metric.stale ? 0.35 : isSelected ? 0.95 : 0.58;
-          ctx.lineWidth = isSelected ? 2.6 : 1.5;
-          ctx.stroke();
-
-          const headLen = isSelected ? 10 : 7;
-          ctx.setLineDash([]);
-          ctx.beginPath();
-          ctx.moveTo(ex + Math.cos(relRad) * 3, ey + Math.sin(relRad) * 3);
-          ctx.lineTo(
-            ex - Math.cos(relRad - 0.52) * headLen,
-            ey - Math.sin(relRad - 0.52) * headLen
-          );
-          ctx.lineTo(
-            ex - Math.cos(relRad + 0.52) * headLen,
-            ey - Math.sin(relRad + 0.52) * headLen
-          );
-          ctx.closePath();
-          ctx.fillStyle = color;
-          ctx.fill();
-          ctx.restore();
-        }
-
-        const glowR = isSelected ? 24 : 16;
-        const glow = ctx.createRadialGradient(px, py, 2, px, py, glowR);
-        glow.addColorStop(0, color);
-        glow.addColorStop(1, 'rgba(0,0,0,0)');
+        // Soft emerald halo around green location pin
+        const glowR = isSelected ? 24 : 17;
+        const glow = ctx.createRadialGradient(px, py - 4 * pinScale, 2, px, py - 4 * pinScale, glowR);
+        glow.addColorStop(0, 'rgba(34, 197, 94, 0.72)');
+        glow.addColorStop(1, 'rgba(34, 197, 94, 0)');
         ctx.save();
-        ctx.globalAlpha = metric.stale ? 0.28 : isSelected ? 0.65 : 0.42;
+        ctx.globalAlpha = metric.stale ? 0.35 : 0.85;
         ctx.beginPath();
-        ctx.arc(px, py, glowR, 0, Math.PI * 2);
+        ctx.arc(px, py - 4 * pinScale, glowR, 0, Math.PI * 2);
         ctx.fillStyle = glow;
         ctx.fill();
         ctx.restore();
 
-        if (isSelected) {
-          ctx.beginPath();
-          ctx.arc(px, py, 12, 0, Math.PI * 2);
-          ctx.strokeStyle = '#FFFFFF';
-          ctx.lineWidth = 2;
-          ctx.stroke();
-        }
+        // Teardrop green location pin pointing cleanly to (px, py)
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.scale(pinScale, pinScale);
+        ctx.globalAlpha = metric.stale ? 0.6 : 1;
 
         ctx.beginPath();
-        ctx.arc(px, py, isSelected ? 8 : 6.2, 0, Math.PI * 2);
-        ctx.fillStyle = color;
-        ctx.globalAlpha = metric.stale ? 0.65 : 1;
+        ctx.moveTo(0, 2);
+        ctx.bezierCurveTo(-11, -7, -11, -18, 0, -21);
+        ctx.bezierCurveTo(11, -18, 11, -7, 0, 2);
+        ctx.closePath();
+        ctx.fillStyle = pinColor;
         ctx.fill();
-        ctx.lineWidth = 1.8;
-        ctx.strokeStyle = '#070312';
+        ctx.lineWidth = isSelected ? 2.2 : 1.6;
+        ctx.strokeStyle = '#FFFFFF';
         ctx.stroke();
-        ctx.globalAlpha = 1;
+
+        // Inner white circle inside location pin
+        ctx.beginPath();
+        ctx.arc(0, -12, 3.8, 0, Math.PI * 2);
+        ctx.fillStyle = '#04140D';
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(0, -12, 2.1, 0, Math.PI * 2);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fill();
+        ctx.restore();
 
         const label = `${shortenLabel(peer.callsign)} · ${formatMeters(metric.distanceM)}`;
         ctx.font = '700 10px "DM Sans", sans-serif';
@@ -479,17 +433,17 @@ export const FestivalRadarPanel: React.FC<FestivalRadarPanelProps> = ({
         const bw = tw + 10;
         const bh = 18;
         const bx = Math.max(10, Math.min(cssSize - bw - 10, px - bw / 2));
-        const by = py > cy + plotMaxR * 0.65 ? py - bh - 12 : py + 11;
+        const by = py > cy + plotMaxR * 0.65 ? py - bh - 26 : py + 7;
 
         ctx.beginPath();
         ctx.roundRect(bx, by, bw, bh, 6);
-        ctx.fillStyle = 'rgba(7, 3, 18, 0.92)';
+        ctx.fillStyle = 'rgba(4, 20, 13, 0.92)';
         ctx.fill();
-        ctx.strokeStyle = isSelected ? color : 'rgba(221, 214, 243, 0.34)';
+        ctx.strokeStyle = isSelected ? '#4ADE80' : 'rgba(74, 222, 128, 0.48)';
         ctx.lineWidth = isSelected ? 1.5 : 1;
         ctx.stroke();
 
-        ctx.fillStyle = '#FFFFFF';
+        ctx.fillStyle = '#ECFDF5';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(label, bx + bw / 2, by + bh / 2 + 0.5);
@@ -497,21 +451,29 @@ export const FestivalRadarPanel: React.FC<FestivalRadarPanelProps> = ({
 
       hitsRef.current = hits;
 
-      const selfGlow = ctx.createRadialGradient(cx, cy, 2, cx, cy, 16);
-      selfGlow.addColorStop(0, 'rgba(191, 255, 0, 0.78)');
-      selfGlow.addColorStop(1, 'rgba(191, 255, 0, 0)');
+      // Center marker for YOURSELF: purple upward-pointing arrow
+      const selfGlow = ctx.createRadialGradient(cx, cy, 2, cx, cy, 20);
+      selfGlow.addColorStop(0, 'rgba(168, 85, 247, 0.72)');
+      selfGlow.addColorStop(1, 'rgba(168, 85, 247, 0)');
       ctx.beginPath();
-      ctx.arc(cx, cy, 16, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 20, 0, Math.PI * 2);
       ctx.fillStyle = selfGlow;
       ctx.fill();
 
+      ctx.save();
+      ctx.translate(cx, cy);
       ctx.beginPath();
-      ctx.arc(cx, cy, 5.5, 0, Math.PI * 2);
-      ctx.fillStyle = '#BFFF00';
+      ctx.moveTo(0, -13);
+      ctx.lineTo(10, 9);
+      ctx.lineTo(0, 4.5);
+      ctx.lineTo(-10, 9);
+      ctx.closePath();
+      ctx.fillStyle = '#A855F7';
       ctx.fill();
-      ctx.strokeStyle = '#FFFFFF';
       ctx.lineWidth = 2;
+      ctx.strokeStyle = '#FFFFFF';
       ctx.stroke();
+      ctx.restore();
 
       ctx.restore();
       ctx.restore();
@@ -711,17 +673,17 @@ export const FestivalRadarPanel: React.FC<FestivalRadarPanelProps> = ({
       {/* Circular Encounter Radar Dish */}
       <div className="flex flex-col items-center gap-2">
         <div
-          className={`relative w-full max-w-[310px] aspect-square rounded-full p-[2.5px] transition-shadow duration-150 ${
+          className={`relative w-full max-w-[310px] aspect-square rounded-full p-[3px] transition-shadow duration-150 ${
             beaconOn && beaconVisualFlash
               ? 'bg-[#FFE600] shadow-[0_0_46px_rgba(255,230,0,0.68)]'
-              : 'bg-gradient-to-br from-[#BFFF00] via-[#00E5FF] to-[#FF2E97] shadow-[0_14px_38px_rgba(0,229,255,0.28)]'
+              : 'bg-gradient-to-br from-[#22C55E] via-[#19F59E] to-[#A855F7] shadow-[0_14px_38px_rgba(34,197,94,0.28)]'
           }`}
         >
           <canvas
             ref={canvasRef}
             onPointerDown={handleCanvasPointerDown}
             aria-label="Radar circular de encuentro activo"
-            className="w-full h-full block rounded-full cursor-pointer touch-manipulation bg-[#070312]"
+            className="w-full h-full block rounded-full cursor-pointer touch-manipulation bg-[#04140D]"
           />
         </div>
 
